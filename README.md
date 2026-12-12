@@ -17,8 +17,9 @@ npm start
 
 1. Ana sayfadaki **Örnek odayı dene** düğmesiyle davetli bir oda aç. Örnek video uygulamayla gelir ve harici video hesabı veya API anahtarı gerektirmez.
 2. **Daveti kopyala** ile bağlantıyı ikinci bir tarayıcıda veya telefonda aç. Görünen adını girerek katıl.
-3. Oynat, duraklat ve ileri sar. İkinci cihazdan bir sohbet mesajı ve tepki gönder. Oda sahibi sekmeyi yenilediğinde oda sahipliği geri gelir.
+3. Oynat, duraklat ve sarmayı dene. Oynatma sürerken başka bir cihazla odaya girip izleyicinin güncel konumdan başladığını gör. İkinci cihazdan sohbet mesajı ve tepki gönder.
 4. Ekran moduna geçip masaüstündeki bir sekmeyi ses seçeneğiyle paylaş. Kamera ve mikrofonu katılımcı kontrollerinden dene.
+5. Misafir olarak bir video öner. Oda sahibinde **Video sırası** bölümünü aç. Videoyu elle oynatıcıya alabilir veya mevcut video bitince **Sıradakini oynat** düğmesini kullanabilirsin.
 
 ## Doğrulama
 
@@ -28,19 +29,25 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-Kurulu Chrome’u kullanmak için PowerShell’de `$env:BROWSER_PATH = 'C:/Program Files/Google/Chrome/Application/chrome.exe'` ayarlanabilir. Tarayıcı testleri örnek videoyu iki bağımsız oturumda oynatır ve Chromium’un test cihazlarıyla kamera, mikrofon, ekran ve sekme sesi aktarımını doğrular. Sunucu testleri oda parolasını, misafir dönüşünü, oda sahipliğini, SQLite’tan geri yüklemeyi ve site rotalarını kapsar.
+Kurulu Chrome’u kullanmak için PowerShell’de `$env:BROWSER_PATH = 'C:/Program Files/Google/Chrome/Application/chrome.exe'` ayarlanabilir. Tarayıcı testleri iki bağımsız oturumda ortak oynatmayı, kamera ve mikrofonu, ekran görüntüsü ve sesini, geç katılmayı ve kontrollü bağlantı kesintisinden sonra yayına dönmeyi doğrular. Mobil misafirin video önermesi ve katılımcı yönetimi de test edilir. Sunucu testleri sıra ve oda yönetimi yetkilerini, misafir dönüşünü, SQLite’tan geri yüklemeyi ve site rotalarını kapsar.
 
 ## Oda özellikleri
 
 - **YouTube.** Gömülü oynatıcı, zaman damgalı adresler, Shorts, doğrudan canlı bağlantılar ve oda içi arama. Genel arama için sunucuda YouTube Data API anahtarı gerekir. Anahtar yoksa sonuç bulunabilen örnek videolar ve YouTube’da aramaya giden bağlantı gösterilir. Video adresi ekleme açıktır.
-- **Ekran paylaşımı.** Bir katılımcı seçtiği sekmeyi, pencereyi veya ekranı yayınlayabilir. Tarayıcı izin verirse yayın sekme sesini de taşır. Tarayıcılar WebRTC üzerinden bağlanır.
+- **Ekran paylaşımı.** Bir katılımcı seçtiği sekmeyi, pencereyi veya ekranı yayınlayabilir. Tarayıcı izin verirse yayın sesi de taşınır. İzleyici devam eden yayına sonradan katılabilir ve kısa oda bağlantısı kesintisinden sonra yayına döner. Tarayıcı sesi otomatik başlatamazsa görüntü sessiz devam eder. İzleyici **Yayın sesini aç** düğmesiyle dinlemeye başlayabilir.
 - **Özel bağlantı.** MP4, WebM ve M3U8. HLS kaynağı tarayıcıdan erişilebilir olmalı ve gerektiğinde uygulama alan adına CORS izni vermeli.
 - **Film ve dizi.** Açık lisanslı Blender içeriği oda içinde oynatılabilir. Film başlıkları Vikipedi’den, dizi ve bölüm bilgileri TVmaze’den gelir. Bu sonuçlarda katalogda oynatma adresi varsa odaya ekleme seçeneği görünür. Kendi yayın kataloğunu da tanımlayabilirsin.
 - **Oda araçları.** Davetli veya listelenen açık oda, isteğe bağlı oda parolası, 12 kişilik katılım, yazılı sohbet, tepkiler, kamera ve mikrofon. En fazla 8 kişi aynı anda kamerayı veya mikrofonu açabilir. Oda sahibi video kumandasını herkese açabilir ve ayrılırsa sahiplik devredilir.
+- **Video sırası.** Odaya katılan herkes doğrudan bağlantıdan veya oynatılabilir katalog sonucundan video önerebilir. Oda sahibi 30 öğeye kadar olan sırayı değiştirebilir, öneriyi silebilir veya oynatıcıya alabilir. Sıradan elle seçilen video duraklatılmış açılır. Mevcut video bitince **Sıradakini oynat** ilk öneriyi başlatır. **Baştan oynat** ile biten videoyu tekrar başlatabilirsin.
+- **Katılımcı yönetimi.** Oda sahibi yazılı mesajları, tepkileri ve video önerilerini kişi bazında duraklatabilir, bir katılımcıyı odadan çıkarabilir veya sahipliği devredebilir. Çıkarma, katılımcının mevcut bağlantısını ve odaya dönüş anahtarını kapatır. Yeni katılımları duraklatmak odayı açık listeden geçici olarak kaldırır. Mevcut katılımcılar dönüş anahtarlarıyla geri gelebilir.
 
-Oda ayarları, oynatma noktası ve son 80 sohbet mesajı SQLite’ta kalır. Sunucu yeniden başladıktan sonra video son kaydedilen konumda duraklatılmış olarak açılır. Oda boş kaldığında varsayılan 24 saatlik saklama süresi başlar. Geçici bağlantı kesintisinde oda sahibi 25 saniye içinde dönebilir. Odadan bilerek ayrılırsa sahiplik hemen sıradaki bağlı katılımcıya geçer. Misafir dönüş anahtarı sekmenin oturum depolamasında tutulur.
+Oda ayarları, video sırası, oynatma noktası ve son 80 sohbet mesajı SQLite’ta kalır. Sunucu yeniden başladıktan sonra video son kaydedilen konumda duraklatılmış olarak açılır. Oda boş kaldığında varsayılan 24 saatlik saklama süresi başlar. Geçici bağlantı kesintisinde oda sahibi 25 saniye içinde dönebilir. Odadan bilerek ayrılırsa sahiplik hemen sıradaki bağlı katılımcıya geçer. Misafir dönüş anahtarı sekmenin oturum depolamasında tutulur.
+
+Paylaşılan oynatmada kısa sarmalar da katılımcılara uygulanır. Yeni katılan izleyici odanın güncel konumuyla başlar. Tarayıcı otomatik oynatmayı engellerse izleyici **Videoyu başlat** düğmesine basabilir.
 
 Parolalı oda daveti, parola o sekmede girildiyse parolayı URL parçasında taşıyabilir. Sekme yenilendikten sonra davet kopyalanırken uygulama parolanın ayrıca paylaşılmasını ister.
+
+Yayın bağlantısı kesildiğinde uygulama medya bağlantısını yeniden kurmayı dener. Gerekirse izleyici **Yayına yeniden bağlan** düğmesini kullanabilir. Yayıncının oda bağlantısı kesilirse yerel kamera, mikrofon ve ekran yakalama durur. Yayıncı geri döndüğünde bunları yeniden açabilir. [WebRTC bağlantı yenileme belgeleri](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Session_lifetime#ice_restart)
 
 ## Tek sunucuda dağıtım
 

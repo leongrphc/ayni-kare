@@ -1,4 +1,4 @@
-window.createRoomCatalog = function createRoomCatalog(loadVideo) {
+window.createRoomCatalog = function createRoomCatalog(loadVideo, queueVideo) {
   const panel = document.getElementById('catalog');
   const form = document.getElementById('catalog-form');
   const status = document.getElementById('catalog-status');
@@ -6,6 +6,7 @@ window.createRoomCatalog = function createRoomCatalog(loadVideo) {
   const button = form.querySelector('button');
   let mode;
   let owner;
+  let canSuggest;
   let last;
   let attempt = 0;
 
@@ -94,6 +95,16 @@ window.createRoomCatalog = function createRoomCatalog(loadVideo) {
           status.textContent = result.error ?? 'Video odanın oynatıcısına eklendi.';
         }));
       }
+      if (record.video && canSuggest) {
+        controls.append(action('Sıraya ekle', async (control) => {
+          const current = attempt;
+          control.disabled = true;
+          const result = await queueVideo({ url: record.video, title: record.title });
+          if (current !== attempt) return;
+          control.disabled = false;
+          status.textContent = result.error ?? 'Video sıraya eklendi.';
+        }));
+      }
       if (record.showId) controls.append(action('Bölümler', (control) => showEpisodes(record, description, control)));
       if (record.info) controls.append(link(record.info, 'Kaynağı aç'));
       card.append(controls);
@@ -127,11 +138,12 @@ window.createRoomCatalog = function createRoomCatalog(loadVideo) {
   });
   form.elements.type.addEventListener('change', () => { if (mode === 'film') search(form.elements.q.value.trim()); });
 
-  return function update(nextMode, isOwner) {
-    const ownerChanged = owner !== isOwner;
+  return function update(nextMode, isOwner, suggestionsAllowed) {
+    const actionsChanged = owner !== isOwner || canSuggest !== suggestionsAllowed;
     owner = isOwner;
+    canSuggest = suggestionsAllowed;
     if (mode === nextMode) {
-      if (ownerChanged) draw();
+      if (actionsChanged) draw();
       return;
     }
     attempt += 1;

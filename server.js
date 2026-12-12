@@ -17,7 +17,8 @@ if (!Number.isInteger(idleMinutes) || idleMinutes < 1) throw new Error('ROOM_IDL
 const idleWindow = idleMinutes * 60_000;
 const ownerGrace = 25_000;
 const rooms = new Map(roomStore.load(Date.now()).map((room) => [room.code, {
-  ...room, guests: new Map(), members: new Map(room.members), host: null, screen: null,
+  ...room, guests: new Map(), members: new Map(room.members), host: null, screen: null, screenAudio: false,
+  queue: room.queue ?? [], admissionPaused: room.admissionPaused ?? false, muted: new Set(room.muted),
 }]));
 const derive = promisify(scrypt);
 const tokenDigest = (token) => createHash('sha256').update(token).digest('hex');
@@ -37,14 +38,19 @@ const view = (room) => ({
   locked: Boolean(room.password),
   mode: room.mode,
   sharedControls: room.sharedControls,
+  admissionPaused: room.admissionPaused,
   screen: room.screen,
-  guests: [...room.guests].map(([id, { name, mic, camera }]) => ({ id, name, mic, camera })),
+  screenAudio: room.screenAudio,
+  guests: [...room.guests].map(([id, { name, mic, camera, member }]) => ({
+    id, name, mic, camera, chatMuted: room.muted.has(member),
+  })),
   playback: room.playback,
+  queue: room.queue.map(({ id, title, provider, by }) => ({ id, title, provider, by })),
   messages: room.messages,
   now: Date.now(),
 });
 const discover = () => [...rooms.values()]
-  .filter((room) => room.access === 'public' && room.guests.size > 0)
+  .filter((room) => room.access === 'public' && !room.admissionPaused && room.guests.size > 0)
   .slice(-50).reverse()
   .map(({ code, title, mode, guests }) => ({ code, title, mode, guests: guests.size }));
 const broadcast = (room) => io.to(room.code).emit('room', view(room));
@@ -78,10 +84,10 @@ function savedPlayback(playback, now) {
 
 function saveRoom(room) {
   const now = Date.now();
-  const { code, title, mode, access, owner, password, messages, sharedControls } = room;
+  const { code, title, mode, access, owner, password, messages, sharedControls, queue, admissionPaused } = room;
   const expiresAt = now + idleWindow;
   roomStore.save({
-    code, title, mode, access, owner, password, messages, sharedControls,
+    code, title, mode, access, owner, password, messages, sharedControls, queue, admissionPaused, muted: [...room.muted],
     members: [...room.members], playback: savedPlayback(room.playback, now),
   }, expiresAt);
   room.expiresAt = expiresAt;
@@ -100,6 +106,17 @@ function assignOwner(room, id) {
   room.ownerTimer = null;
   room.host = id ?? null;
   room.owner = room.guests.get(id)?.member ?? null;
+  room.muted.delete(room.owner);
+}
+
+function forgetMember(room, member) {
+  room.members.delete(member);
+  room.muted.delete(member);
+}
+
+function clearScreen(room) {
+  room.screen = null;
+  room.screenAudio = false;
 }
 
 function scheduleOwnerTransfer(room) {
@@ -121,8 +138,8 @@ function leave(socket, voluntary = false) {
   socket.leave(room.code);
   if (socket.connected) socket.join('lobby');
   room.guests.delete(socket.id);
-  if (voluntary) room.members.delete(member);
-  if (room.screen === socket.id) room.screen = null;
+  if (voluntary) forgetMember(room, member);
+  if (room.screen === socket.id) clearScreen(room);
   if (room.guests.size === 0) {
     clearTimeout(room.ownerTimer);
     room.ownerTimer = null;
@@ -164,7 +181,7 @@ function enter(socket, room, name, reply, resume = '') {
   if (room.members.size > 100) {
     const online = new Set([...room.guests.values()].map((guest) => guest.member));
     const stale = [...room.members.keys()].find((key) => key !== room.owner && !online.has(key));
-    if (stale) room.members.delete(stale);
+    if (stale) forgetMember(room, stale);
   }
   if (!room.owner || room.owner === member) assignOwner(room, socket.id);
   else if (!room.host) scheduleOwnerTransfer(room);
@@ -200,9 +217,32 @@ function mediaSource(value) {
   return null;
 }
 
+function activateSource(room, source, title, playing = false) {
+  const previousMode = room.mode;
+  if ((room.mode === 'link' && source.kind === 'youtube') || (room.mode === 'youtube' && source.kind !== 'youtube')) {
+    room.mode = source.kind === 'youtube' ? 'youtube' : 'link';
+  }
+  room.playback = {
+    position: 0, ...source, title, playing, ended: false, revision: 0,
+    updated: Date.now(), version: (room.playback?.version ?? 0) + 1,
+  };
+  saveRoom(room);
+  broadcast(room);
+  if (previousMode !== room.mode) updateDiscovery(room);
+}
+
+function joinError(room, socket) {
+  if (socket.data.expelled?.has(room.code)) return 'Oda sahibi seni bu odadan çıkardı.';
+  if (room.guests.has(socket.id)) return null;
+  if (room.admissionPaused) return 'Oda şu anda yeni katılımcı kabul etmiyor.';
+  if (room.guests.size >= 12) return 'Bu oda dolu.';
+  return null;
+}
+
 io.on('connection', (socket) => {
   socket.join('lobby');
   socket.emit('public-rooms', discover());
+  socket.on('room-clock', (reply) => { if (typeof reply === 'function') reply(Date.now()); });
   socket.on('create-room', async (data, callback) => {
     if (typeof callback !== 'function') return;
     const title = clean(data?.title, 60);
@@ -225,8 +265,11 @@ io.on('connection', (socket) => {
     const room = {
       code, title, mode, access, host: null, owner: null, members: new Map(), guests: new Map(), messages: [],
       password: locked,
-      playback: demo ? { kind: 'video', url: '/demo/ayni-kare.mp4', playing: false, position: 0, updated: Date.now(), version: 1 } : null,
-      screen: null, sharedControls: false,
+      playback: demo ? {
+        kind: 'video', url: '/demo/ayni-kare.mp4', playing: false, ended: false, position: 0,
+        revision: 0, updated: Date.now(), version: 1,
+      } : null,
+      screen: null, screenAudio: false, sharedControls: false, admissionPaused: false, queue: [], muted: new Set(),
     };
     rooms.set(code, room);
     enter(socket, room, name, callback);
@@ -237,6 +280,8 @@ io.on('connection', (socket) => {
     const room = findRoom(clean(data?.code, 12).toUpperCase());
     const name = clean(data?.name, 24);
     if (!room || !name) return callback({ error: 'Oda bulunamadı. Davet bağlantısını ve görünen adını kontrol et.' });
+    const currentError = joinError(room, socket);
+    if (currentError) return callback({ error: currentError });
     const password = clean(data?.password, 32);
     if (room.password && !room.guests.has(socket.id)) {
       if (!password) return callback({ error: 'Bu oda için parola gerekli.', locked: true });
@@ -251,7 +296,8 @@ io.on('connection', (socket) => {
       finally { socket.data.checkingPassword = false; }
     }
     if (findRoom(room.code) !== room) return callback({ error: 'Bu odanın süresi dolmuş.' });
-    if (room.guests.size >= 12 && !room.guests.has(socket.id)) return callback({ error: 'Bu oda dolu.' });
+    const updatedError = joinError(room, socket);
+    if (updatedError) return callback({ error: updatedError });
     enter(socket, room, name, callback);
   });
 
@@ -262,6 +308,7 @@ io.on('connection', (socket) => {
     const digest = typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token) ? tokenDigest(token) : null;
     const name = room?.members.get(digest);
     if (!name) return callback({ error: 'Odaya yeniden katıl.', expired: true });
+    if (socket.data.expelled?.has(room.code)) return callback({ error: 'Oda sahibi seni bu odadan çıkardı.', expired: true });
     const alreadyCounted = [...room.guests.values()].some((guest) => guest.member === digest);
     if (room.guests.size >= 12 && !alreadyCounted && !room.guests.has(socket.id)) {
       return callback({ error: 'Bu oda dolu. Bir yer açılınca yeniden deneyebilirsin.' });
@@ -275,7 +322,7 @@ io.on('connection', (socket) => {
     if (!room || room.host !== socket.id || !modes.has(mode)) return callback({ error: 'İzleme yöntemini oda sahibi değiştirebilir.' });
     if (mode !== room.mode) {
       room.mode = mode;
-      if (mode !== 'screen') room.screen = null;
+      if (mode !== 'screen') clearScreen(room);
       if (mode === 'screen') room.playback = savedPlayback(room.playback, Date.now());
       saveRoom(room);
       broadcast(room);
@@ -294,18 +341,110 @@ io.on('connection', (socket) => {
     callback({});
   });
 
+  socket.on('admission', (paused, callback) => {
+    if (typeof callback !== 'function') return;
+    const room = rooms.get(socket.data.code);
+    if (!room || room.host !== socket.id || typeof paused !== 'boolean') return callback({ error: 'Katılımı oda sahibi yönetebilir.' });
+    room.admissionPaused = paused;
+    saveRoom(room);
+    broadcast(room);
+    updateDiscovery(room);
+    callback({});
+  });
+
+  socket.on('moderate', (data, callback) => {
+    if (typeof callback !== 'function') return;
+    const room = rooms.get(socket.data.code);
+    if (!room || room.host !== socket.id) return callback({ error: 'Katılımcıları oda sahibi yönetebilir.' });
+    const guest = data?.id !== socket.id && room.guests.get(data?.id);
+    if (!guest) return callback({ error: 'Katılımcı artık bu odada değil.' });
+    switch (data.action) {
+      case 'mute-chat':
+        room.muted.add(guest.member);
+        break;
+      case 'restore-chat':
+        room.muted.delete(guest.member);
+        break;
+      case 'transfer':
+        assignOwner(room, data.id);
+        break;
+      case 'remove': {
+        const target = io.sockets.sockets.get(data.id);
+        if (!target) return callback({ error: 'Katılımcı artık bu odada değil.' });
+        target.data.expelled ??= new Set();
+        target.data.expelled.add(room.code);
+        target.emit('room-kicked', room.code);
+        leave(target, true);
+        return callback({});
+      }
+      default:
+        return callback({ error: 'Katılımcı işlemi geçersiz.' });
+    }
+    saveRoom(room);
+    broadcast(room);
+    callback({});
+  });
+
   socket.on('source', (value, callback) => {
     if (typeof callback !== 'function') return;
     const room = rooms.get(socket.data.code);
     if (!canControl(room, socket) || room.mode === 'screen') return callback({ error: 'Bu odada video ekleme yetkin yok veya ekran modu açık.' });
     const source = mediaSource(value);
     if (!source) return callback({ error: 'Bir YouTube, MP4, WebM veya M3U8 bağlantısı gir.' });
-    if ((room.mode === 'link' && source.kind === 'youtube') || (room.mode === 'youtube' && source.kind !== 'youtube')) {
-      room.mode = source.kind === 'youtube' ? 'youtube' : 'link';
-      room.screen = null;
-      updateDiscovery(room);
+    activateSource(room, source);
+    callback({});
+  });
+
+  socket.on('queue-add', (data, callback) => {
+    if (typeof callback !== 'function') return;
+    const room = rooms.get(socket.data.code);
+    const guest = room?.guests.get(socket.id);
+    if (!guest) return callback({ error: 'Video önermek için odaya katıl.' });
+    if (room.muted.has(guest.member)) return callback({ error: 'Oda sahibi mesaj ve video önerilerini senin için duraklattı.' });
+    const source = mediaSource(data?.url);
+    if (!source) return callback({ error: 'Bir YouTube, MP4, WebM veya M3U8 bağlantısı gir.' });
+    if (room.queue.length >= 30) return callback({ error: 'Video sırası dolu.' });
+    if (room.queue.some(({ source: entry }) => entry.url === source.url && entry.position === source.position)) {
+      return callback({ error: 'Bu video zaten sırada.' });
     }
-    room.playback = { position: 0, ...source, playing: false, updated: Date.now(), version: (room.playback?.version ?? 0) + 1 };
+    const provider = source.kind === 'youtube' ? 'YouTube' : new URL(source.url).hostname;
+    const title = clean(data?.title, 100) || (source.kind === 'youtube' ? 'YouTube · ' + source.url : new URL(source.url).pathname.split('/').at(-1).slice(0, 100));
+    room.queue.push({ id: randomUUID(), source, title, provider, by: guest.name });
+    saveRoom(room);
+    broadcast(room);
+    callback({});
+  });
+
+  socket.on('queue-edit', (data, callback) => {
+    if (typeof callback !== 'function') return;
+    const room = rooms.get(socket.data.code);
+    if (!room || room.host !== socket.id) return callback({ error: 'Video sırasını oda sahibi yönetebilir.' });
+    const index = room.queue.findIndex(({ id }) => id === data?.id);
+    if (index < 0) return callback({ error: 'Bu video artık sırada değil.' });
+    const entry = room.queue[index];
+    switch (data.action) {
+      case 'next':
+      case 'load':
+        if (room.mode === 'screen') return callback({ error: 'Sıradaki videoyu açmak için bir video moduna geç.' });
+        if (data.action === 'next' && (!room.playback?.ended || index !== 0 || data.version !== room.playback.version ||
+          data.revision !== room.playback.revision)) return callback({ error: 'Oynatma veya sıra değişti. Sıradaki videoyu kontrol et.' });
+        room.queue.splice(index, 1);
+        activateSource(room, entry.source, entry.title, data.action === 'next');
+        return callback({});
+      case 'remove':
+        room.queue.splice(index, 1);
+        break;
+      case 'up':
+      case 'down': {
+        const destination = index + (data.action === 'up' ? -1 : 1);
+        if (destination < 0 || destination >= room.queue.length) return callback({});
+        room.queue[index] = room.queue[destination];
+        room.queue[destination] = entry;
+        break;
+      }
+      default:
+        return callback({ error: 'Sıra işlemi geçersiz.' });
+    }
     saveRoom(room);
     broadcast(room);
     callback({});
@@ -313,9 +452,24 @@ io.on('connection', (socket) => {
 
   socket.on('playback', (data) => {
     const room = rooms.get(socket.data.code);
-    if (!room?.playback || !canControl(room, socket) || room.mode === 'screen' || data?.version !== room.playback.version) return;
-    if (!Number.isFinite(data.position) || data.position < 0 || typeof data.playing !== 'boolean') return;
-    Object.assign(room.playback, { position: data.position, playing: data.playing, updated: Date.now() });
+    const playback = room?.playback;
+    if (!playback || !canControl(room, socket) || room.mode === 'screen' || data?.version !== playback.version) return;
+    if (!Number.isFinite(data.position) || data.position < 0) return;
+    const { action, position } = data;
+    const revision = playback.revision ?? 0;
+    if (!action && typeof data.playing !== 'boolean') return;
+    const command = action ?? (data.playing ? 'play' : 'pause');
+    if (!['seek', 'play', 'pause', 'ended'].includes(command)) return;
+    if (command === 'ended' && (!playback.playing || playback.live || data.revision !== revision)) return;
+    if (command === 'pause' && playback.ended) return;
+    const replay = command === 'play' && playback.ended;
+    Object.assign(playback, {
+      position: replay ? 0 : position,
+      playing: command === 'play' || (command === 'seek' && playback.playing),
+      ended: command === 'ended',
+      revision: revision + 1,
+      updated: Date.now(),
+    });
     saveRoom(room);
     broadcast(room);
   });
@@ -325,10 +479,12 @@ io.on('connection', (socket) => {
     const room = rooms.get(socket.data.code);
     const message = clean(value, 500);
     const now = Date.now();
-    if (!room || !message) return callback({ error: 'Mesaj yazmak için odaya katıl.' });
+    const guest = room?.guests.get(socket.id);
+    if (!guest || !message) return callback({ error: 'Mesaj yazmak için odaya katıl.' });
+    if (room.muted.has(guest.member)) return callback({ error: 'Oda sahibi mesaj ve video önerilerini senin için duraklattı.' });
     if (now - (socket.data.lastMessage ?? 0) < 350) return callback({ error: 'Biraz bekle ve mesajı tekrar gönder.' });
     socket.data.lastMessage = now;
-    room.messages.push({ id: randomUUID(), name: room.guests.get(socket.id).name, text: message, at: now });
+    room.messages.push({ id: randomUUID(), name: guest.name, text: message, at: now });
     if (room.messages.length > 80) room.messages.shift();
     saveRoom(room);
     broadcast(room);
@@ -348,15 +504,17 @@ io.on('connection', (socket) => {
     callback({});
   });
 
-  socket.on('screen-state', (sharing, callback) => {
+  socket.on('screen-state', (data, callback) => {
     if (typeof callback !== 'function') return;
     const room = rooms.get(socket.data.code);
+    const sharing = typeof data === 'boolean' ? data : data?.sharing;
     if (!room || typeof sharing !== 'boolean') return callback({ error: 'Odaya yeniden katıl.' });
     if (sharing) {
       if (room.mode !== 'screen' || (room.screen && room.screen !== socket.id)) return callback({ error: 'Şu anda bu odada ekranını paylaşamazsın.' });
       room.screen = socket.id;
+      room.screenAudio = data?.audio === true;
     } else if (room.screen === socket.id) {
-      room.screen = null;
+      clearScreen(room);
     }
     broadcast(room);
     callback({});
@@ -367,16 +525,19 @@ io.on('connection', (socket) => {
     const target = typeof data?.to === 'string' && data.to !== socket.id && room?.guests.has(data.to);
     const description = data?.description;
     const candidate = data?.candidate;
-    if (!target || !(description || candidate)) return;
+    const retry = data?.retry === true && !description && !candidate;
+    if (!target || !(description || candidate || retry)) return;
     if (description && (!['offer', 'answer'].includes(description.type) || typeof description.sdp !== 'string')) return;
     if (candidate && typeof candidate.candidate !== 'string') return;
-    io.to(data.to).emit('rtc', { from: socket.id, description, candidate });
+    if (retry && socket.id < data.to) return;
+    io.to(data.to).emit('rtc', { room: room.code, from: socket.id, description, candidate, retry });
   });
 
   socket.on('reaction', (emoji) => {
     const room = rooms.get(socket.data.code);
     const now = Date.now();
-    if (!room || !reactions.has(emoji) || now - (socket.data.reactedAt ?? 0) < 450) return;
+    const guest = room?.guests.get(socket.id);
+    if (!guest || room.muted.has(guest.member) || !reactions.has(emoji) || now - (socket.data.reactedAt ?? 0) < 450) return;
     socket.data.reactedAt = now;
     io.to(room.code).emit('reaction', emoji);
   });

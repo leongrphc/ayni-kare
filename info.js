@@ -42,7 +42,7 @@ const guides = {
   ]],
   '/rehber/ekran-paylasiminda-ses-gelmiyor': ['Ekran yayınında ses yoksa', 'Ses desteği, seçtiğin pencere türüne ve tarayıcına bağlıdır.', 'screen', [
     ['Sekme sesini aç', 'Masaüstünde ekran paylaşımını durdurup yeniden başlat. Bir tarayıcı sekmesi seç, ses paylaşma seçeneğini aç ve yayını tekrar başlat.'],
-    ['İzleyicinin sesi', 'İzleyen kişi Sesi etkinleştir seçeneğini görüyorsa bu düğmeye basabilir. Sekme ve sistem sesinin kapalı olmadığını da kontrol edin.'],
+    ['İzleyicinin sesi', 'Yayın sesini aç düğmesi görünüyorsa izleyici bu düğmeye basarak sesi etkinleştirebilir. Sekme ve sistem sesinin kapalı olmadığını da kontrol edin.'],
   ]],
   '/rehber/ekran-paylasiminda-siyah-ekran': ['Ekran yayını siyah görünüyorsa', 'İlk olarak doğru sekmeyi seçtiğini ve ekran kaydı iznini kontrol et.', 'screen', [
     ['Seçimi yenile', 'Küçültülmüş pencereyi tekrar aç veya ekran paylaşımını durdurup görünür olan doğru sekmeyi seç. İşletim sistemi sorarsa ekran yakalama iznini ver.'],
@@ -60,7 +60,7 @@ const guides = {
 
 const policies = {
   '/gizlilik': ['Gizlilik', 'Odayı kullanırken hangi bilgiler işlenir?', null, [
-    ['Oda bilgileri', 'Görünen ad, oda durumu ve son 80 sohbet mesajı sunucunun oda veritabanında tutulur. Varsayılan kurulumda oda boş kaldıktan 24 saat sonra bu veriler silinir.'],
+    ['Oda bilgileri', 'Görünen ad, oda durumu, video sırasındaki bağlantılar ve son 80 sohbet mesajı sunucunun oda veritabanında tutulur. Varsayılan kurulumda oda boş kaldıktan 24 saat sonra bu veriler silinir.'],
     ['Tarayıcı ve medya', 'Görünen ad ve misafir dönüş anahtarı bu sekmenin oturum depolamasında tutulur. YouTube oynatıcısı, harici video ve katalog sağlayıcıları kendi bağlantılarını kullanır. Mikrofon, kamera ve ekran yalnızca izin verdiğinde açılır.'],
   ]],
   '/kosullar': ['Kullanım koşulları', 'Her katılımcı paylaştığı içerik ve bağlantılardan sorumludur.', null, [

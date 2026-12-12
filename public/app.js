@@ -14,21 +14,27 @@ const toggle = $('toggle');
 const notice = $('room-notice');
 const modeBar = $('room-modes');
 const controlPolicy = $('control-policy');
+const nextVideo = $('next-video');
 const methodNames = { youtube: 'YouTube', screen: 'Ekran paylaşımı', link: 'Özel bağlantı', film: 'Film ve dizi' };
 const roomMedia = window.createRoomMedia(socket, request);
-const updateCatalog = window.createRoomCatalog((video) => request('source', video));
+const updateCatalog = window.createRoomCatalog((video) => request('source', video), (video) => request('queue-add', video));
+const roomTools = window.createRoomTools(socket, request);
 let room;
 let membership;
 let adapter;
 let mediaKey;
 let mediaLoad = 0;
 let receivedAt;
-let activeGuestList;
+let clockSample;
+let editingSeek = false;
+let advancing = false;
+let endReport;
 let chatRoom;
 let youtubeAPI;
 let peerConfiguration;
 let restoring = false;
 let joining = false;
+let captureStopped = false;
 const chatLog = $('messages');
 const chatJump = $('chat-jump');
 const timeFormat = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' });
@@ -63,6 +69,20 @@ const step = () => {
   return position + (playing ? (Math.max(0, room.now - updated) + performance.now() - receivedAt) / 1000 : 0);
 };
 
+function sampleClock() {
+  if (!socket.connected) return;
+  const connection = socket.id;
+  const start = performance.now();
+  socket.timeout(2000).emit('room-clock', (error, time) => {
+    const end = performance.now();
+    if (error || socket.id !== connection || !Number.isFinite(time)) return;
+    const roundTrip = end - start;
+    if (!clockSample || roundTrip <= clockSample.roundTrip || end - clockSample.at > 60_000) {
+      clockSample = { offset: time - (start + end) / 2, roundTrip, at: end };
+    }
+  });
+}
+
 function showError(form, message = '') {
   form.querySelector('.error').textContent = message;
 }
@@ -81,13 +101,16 @@ function useForm(form, event, buildValue, success) {
     submit.preventDefault();
     const entry = event === 'create-room' || event === 'join-room';
     if (entry && (joining || restoring)) return;
+    if (form.dataset.sending) return;
     if (entry) joining = true;
     const control = form.querySelector('button');
+    form.dataset.sending = 'true';
     control.disabled = true;
     const value = buildValue(Object.fromEntries(new FormData(form)));
     const result = await request(event, value);
     if (entry) joining = false;
-    control.disabled = false;
+    delete form.dataset.sending;
+    control.disabled = form === chatForm && form.elements.message.disabled;
     showError(form, result.error);
     if (result.locked) form.elements.password?.focus();
     if (!result.error) success(result, value);
@@ -152,19 +175,18 @@ chatJump.addEventListener('click', () => {
 });
 chatLog.addEventListener('scroll', () => { if (chatNearBottom()) chatJump.hidden = true; });
 
-function renderRoom(next) {
+function renderRoom(next, force = false) {
+  const previous = room?.playback;
   room = next;
-  receivedAt = performance.now();
+  const received = performance.now();
+  const transit = clockSample ? Math.max(0, Math.min(1000, received + clockSample.offset - room.now)) : 0;
+  receivedAt = received - transit;
   $('room-title').textContent = room.title;
   $('room-role').textContent = host() ? 'Oda sahibi' : 'Katılımcı';
-  $('room-details').textContent = (room.access === 'public' ? 'Açık oda' : room.locked ? 'Parolalı oda' : 'Davetli oda') + ' · ' + room.code;
+  $('room-details').textContent = (room.access === 'public' ? 'Açık oda' : room.locked ? 'Parolalı oda' : 'Davetli oda') +
+    ' · ' + room.code + (room.admissionPaused ? ' · Katılım duraklatıldı' : '');
   $('guest-count').textContent = room.guests.length + ' kişi';
-  const guestList = JSON.stringify([room.host, room.guests]);
-  if (activeGuestList !== guestList) {
-    activeGuestList = guestList;
-    renderList($('guests'), room.guests.map((guest) => item(guest.name + (guest.id === room.host ? ' · Oda sahibi' : '') +
-      (guest.mic ? ' · Mikrofon açık' : '') + (guest.camera ? ' · Kamera açık' : ''))));
-  }
+  roomTools.update(room);
   updateChat(room);
   setRoomConnection(room.host ? '' : 'Oda sahibinin yeniden bağlanması bekleniyor.');
   const screenMode = room.mode === 'screen';
@@ -180,15 +202,19 @@ function renderRoom(next) {
   player.hidden = screenMode;
   $('screen-player').hidden = !screenMode;
   $('screen-tools').hidden = !screenMode;
+  const playingTitle = $('playing-title');
+  playingTitle.textContent = room.playback?.title ?? '';
+  playingTitle.hidden = screenMode || !playingTitle.textContent;
   roomMedia.update(room, peerConfiguration);
-  updateCatalog(room.mode, canControl());
+  updateCatalog(room.mode, canControl(), !room.guests.find(({ id }) => id === socket.id)?.chatMuted);
 
   const key = screenMode ? room.code + '/screen' : room.playback ? [room.code, room.playback.version].join('/') : room.code;
   if (key !== mediaKey) {
     mediaKey = key;
+    $('next-video-error').textContent = '';
     openMedia(screenMode ? null : room.playback);
   } else {
-    sync();
+    sync(force || previous?.revision !== room.playback?.revision || previous?.ended !== room.playback?.ended);
   }
   updateControls();
 }
@@ -204,8 +230,9 @@ function enter(result, data) {
   lobby.hidden = true;
   roomView.hidden = false;
   $('nav-join').hidden = true;
-  notice.textContent = '';
-  renderRoom(result.room);
+  renderRoom(result.room, true);
+  notice.textContent = captureStopped ? 'Odaya döndün. Kamera, mikrofon veya ekran paylaşımını yeniden açabilirsin.' : '';
+  captureStopped = false;
   if (!alreadyInside) {
     $('room-title').focus({ preventScroll: true });
     window.scrollTo(0, 0);
@@ -216,8 +243,11 @@ function showLobby() {
   membership = null;
   room = null;
   mediaKey = null;
+  advancing = false;
+  captureStopped = false;
   roomMedia.reset();
-  updateCatalog(null, false);
+  roomTools.reset();
+  updateCatalog(null, false, false);
   openMedia(null);
   roomView.hidden = true;
   lobby.hidden = false;
@@ -225,7 +255,7 @@ function showLobby() {
 }
 
 function setRoomConnection(message) {
-  connectionLine.textContent = message;
+  if (connectionLine.textContent !== message) connectionLine.textContent = message;
   connectionLine.hidden = !message;
   $('stage').setAttribute('aria-busy', String(!socket.connected || restoring));
 }
@@ -246,9 +276,19 @@ function updateControls() {
   resync.hidden = !active || canControl();
   $('fullscreen').hidden = !(active || room?.screen);
   $('volume-control').hidden = $('fullscreen').hidden || room?.screen === socket.id;
+  const finished = Boolean(room?.playback?.ended && room.mode !== 'screen');
+  const upcoming = (room?.queue ?? [])[0];
+  $('playback-finished').hidden = !finished;
+  nextVideo.hidden = !finished || !host() || !upcoming;
+  nextVideo.disabled = advancing || !socket.connected || restoring;
+  if (finished) {
+    const description = upcoming ? 'Video bitti. Sıradaki ' + upcoming.title : 'Video bitti.';
+    const state = $('playback-finished-status');
+    if (state.textContent !== description) state.textContent = description;
+  }
   if (!active) return;
 
-  toggle.textContent = room.playback.playing ? 'Duraklat' : 'Oynat';
+  toggle.textContent = room.playback.playing ? 'Duraklat' : room.playback.ended ? 'Baştan oynat' : 'Oynat';
   toggle.disabled = !socket.connected || restoring;
   const duration = adapter.duration();
   const live = room.playback.live || duration === Infinity;
@@ -256,14 +296,17 @@ function updateControls() {
   const time = $('playback-time');
   time.value = live ? 'Canlı' : Number.isFinite(duration) && duration > 0
     ? formatDuration(Math.min(step(), duration)) + ' / ' + formatDuration(duration) : '';
-  if (!seek.disabled && document.activeElement !== seek) {
+  if (!seek.disabled) {
     seek.max = duration;
-    seek.value = Math.min(step(), duration);
+    if (!editingSeek) seek.value = Math.min(step(), duration);
+    seek.setAttribute('aria-valuetext', formatDuration(Number(seek.value)));
   }
 }
 
 function clearMedia() {
   mediaLoad += 1;
+  endReport = null;
+  editingSeek = false;
   adapter?.destroy();
   adapter = null;
   resume.hidden = true;
@@ -330,7 +373,8 @@ async function openMedia(source) {
               position: () => video.getCurrentTime(),
               duration: () => video.getDuration(),
               seekTo: (seconds) => video.seekTo(seconds, true),
-              play: () => video.playVideo(),
+              ended: () => video.getPlayerState() === YT.PlayerState.ENDED,
+              play: () => { if (video.getPlayerState() !== YT.PlayerState.PLAYING) video.playVideo(); },
               pause: () => video.pauseVideo(),
               setVolume: (volume) => video.setVolume(volume * 100),
               destroy: () => video.destroy(),
@@ -341,7 +385,7 @@ async function openMedia(source) {
           },
           onStateChange: ({ data }) => {
             if (load !== mediaLoad) return;
-            if (data === YT.PlayerState.ENDED && canControl() && adapter && room?.playback.playing) publish(false, adapter.position());
+            if (data === YT.PlayerState.ENDED) reportEnd(load);
             if (data === YT.PlayerState.PLAYING) resume.hidden = true;
           },
           onAutoplayBlocked: () => { if (load === mediaLoad && room?.playback.playing) resume.hidden = false; },
@@ -368,19 +412,23 @@ async function openMedia(source) {
     position: () => video.currentTime,
     duration: () => video.duration,
     seekTo: (seconds) => { if (video.readyState) video.currentTime = seconds; },
-    play: () => video.play().then(() => {
-      if (load === mediaLoad) resume.hidden = true;
-    }).catch((error) => {
-      if (load === mediaLoad && room?.playback.playing && error.name === 'NotAllowedError') resume.hidden = false;
-    }),
+    ended: () => video.ended,
+    play: () => {
+      if (!video.paused && !video.ended) return;
+      video.play().then(() => {
+        if (load === mediaLoad) resume.hidden = true;
+      }).catch((error) => {
+        if (load === mediaLoad && room?.playback.playing && error.name === 'NotAllowedError') resume.hidden = false;
+      });
+    },
     pause: () => video.pause(),
     setVolume: (volume) => { video.volume = volume; },
     destroy: () => { hls?.destroy(); video.removeAttribute('src'); video.load(); },
   };
   const failed = () => { if (load === mediaLoad) mediaError('Video açılamadı. Bağlantıyı kontrol et veya yeniden yükle.'); };
   video.addEventListener('error', failed);
-  video.addEventListener('loadedmetadata', () => { sync(true); updateControls(); });
-  video.addEventListener('ended', () => { if (canControl() && room?.playback?.playing) publish(false, video.currentTime); });
+  video.addEventListener('loadedmetadata', () => { if (load === mediaLoad) { sync(true); updateControls(); } });
+  video.addEventListener('ended', () => reportEnd(load));
   player.append(video);
   if (hls) {
     hls.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) failed(); });
@@ -397,7 +445,14 @@ function sync(force = false) {
   if (!socket.connected || restoring) { adapter.pause(); return; }
   const duration = adapter.duration();
   const position = Number.isFinite(duration) && duration > 0 ? Math.min(step(), duration) : step();
-  if (!room.playback.live && duration !== Infinity && (force || Math.abs(adapter.position() - position) > 1.2)) adapter.seekTo(position);
+  const live = room.playback.live || duration === Infinity;
+  const nearEnd = !live && Number.isFinite(duration) && duration > 0 && position >= duration - 0.05;
+  if (room.playback.playing && adapter.ended() && nearEnd) {
+    reportEnd(mediaLoad);
+    return;
+  }
+  if (!live && Math.abs(adapter.position() - position) > (force ? 0.04 : 1.2)) adapter.seekTo(position);
+  else if (room.playback.playing && !live && adapter.ended()) adapter.seekTo(position);
   if (room.playback.playing) adapter.play();
   else {
     adapter.pause();
@@ -405,31 +460,69 @@ function sync(force = false) {
   }
 }
 
-function publish(playing, position) {
+function publish(action, position) {
   if (canControl() && room.playback && socket.connected) {
-    socket.emit('playback', { position, playing, version: room.playback.version });
+    const { version, revision = 0 } = room.playback;
+    socket.emit('playback', { action, position, version, revision });
   }
+}
+
+function reportEnd(load) {
+  if (load !== mediaLoad || !adapter?.ended() || !room?.playback?.playing || room.playback.live || !canControl() || !socket.connected) return;
+  const revision = room.playback.revision ?? 0;
+  if (endReport === revision) return;
+  const duration = adapter.duration();
+  if (!Number.isFinite(duration) || duration <= 0 || step() < duration - 2) return;
+  endReport = revision;
+  publish('ended', duration);
 }
 
 toggle.addEventListener('click', () => {
   if (!adapter || !canControl()) return;
   const playing = !room.playback.playing;
   const duration = adapter.duration();
-  const position = playing && Math.abs(step() - duration) < .5 ? 0 : Math.min(step(), duration || Infinity);
+  const replay = playing && (room.playback.ended || (Number.isFinite(duration) && duration > 0 && step() >= duration - 0.05));
+  const position = replay ? 0 : Math.min(step(), duration || Infinity);
   if (playing) {
     if (!room.playback.live && duration !== Infinity) adapter.seekTo(position);
     adapter.play();
   }
   else adapter.pause();
-  publish(playing, position);
+  publish(playing ? 'play' : 'pause', position);
 });
-seek.addEventListener('change', () => publish(room.playback.playing, Number(seek.value)));
+seek.addEventListener('input', () => {
+  editingSeek = true;
+  seek.setAttribute('aria-valuetext', formatDuration(Number(seek.value)));
+});
+seek.addEventListener('change', () => {
+  editingSeek = false;
+  if (!adapter || seek.disabled || !canControl()) return;
+  const position = Number(seek.value);
+  adapter.seekTo(position);
+  publish('seek', position);
+});
+seek.addEventListener('blur', () => { editingSeek = false; });
+nextVideo.addEventListener('click', async () => {
+  const id = room?.queue?.[0]?.id;
+  const current = membership;
+  if (!host() || !id || !room.playback?.ended || advancing) return;
+  advancing = true;
+  const { version, revision } = room.playback;
+  nextVideo.disabled = true;
+  const result = await request('queue-edit', { action: 'next', id, version, revision });
+  if (membership !== current) return;
+  advancing = false;
+  $('next-video-error').textContent = result.error ?? '';
+  if (!result.error && nextVideo.hidden) $('stage').focus({ preventScroll: true });
+  updateControls();
+});
 resume.addEventListener('click', () => sync(true));
 resync.addEventListener('click', () => sync(true));
 $('retry-media').addEventListener('click', () => {
   if (room?.playback && room.mode !== 'screen') openMedia(room.playback);
 });
 setInterval(() => { sync(); updateControls(); }, 2500);
+setInterval(sampleClock, 20_000);
 
 useForm(createForm, 'create-room', (data) => data, enter);
 useForm(joinForm, 'join-room', (data) => {
@@ -494,7 +587,10 @@ socket.on('public-rooms', (rooms) => {
   }));
 });
 socket.on('disconnect', () => {
-  roomMedia.reset();
+  clockSample = null;
+  advancing = false;
+  endReport = null;
+  captureStopped = roomMedia.reset() || captureStopped;
   adapter?.pause();
   if (membership) {
     setRoomConnection('Bağlantı kesildi. Odaya yeniden bağlanılıyor…');
@@ -511,6 +607,14 @@ socket.on('session-replaced', (code) => {
   applyInvite();
   showError(joinForm, 'Oda bu tarayıcının başka bir sekmesinde açıldı. İstersen yeni bir katılımcı olarak girebilirsin.');
 });
+socket.on('room-kicked', (code) => {
+  if (membership?.code !== code) return;
+  writeSession(resumeKey(code), null);
+  showLobby();
+  applyInvite();
+  showError(joinForm, 'Oda sahibi seni bu odadan çıkardı.');
+  joinForm.elements.name.focus({ preventScroll: true });
+});
 
 let restoreTimer;
 async function restoreRoom() {
@@ -519,7 +623,9 @@ async function restoreRoom() {
   const token = current.code && (current.resume ?? readSession(resumeKey(current.code)));
   if (!token) return;
   restoring = true;
-  if (!membership) {
+  if (membership) {
+    setRoomConnection('Bağlantı kuruldu. Oda geri yükleniyor…');
+  } else {
     $('lobby-connection').hidden = false;
     $('lobby-connection').textContent = 'Odaya yeniden bağlanılıyor…';
   }
@@ -533,18 +639,22 @@ async function restoreRoom() {
       showLobby();
       applyInvite();
       showError(joinForm, result.error);
-    } else if (membership) {
-      setRoomConnection(result.error + ' Yeniden bağlanılıyor…');
+    } else {
+      const message = result.error + ' Yeniden bağlanılıyor…';
+      if (membership) setRoomConnection(message);
+      else {
+        $('lobby-connection').textContent = message;
+        $('lobby-connection').hidden = false;
+      }
       clearTimeout(restoreTimer);
       restoreTimer = setTimeout(restoreRoom, 3500);
-    } else {
-      showError(joinForm, result.error);
     }
     return;
   }
   enter(result, current);
 }
 socket.on('connect', () => {
+  sampleClock();
   clearTimeout(restoreTimer);
   $('lobby-connection').hidden = true;
   restoreRoom();
@@ -624,7 +734,7 @@ function applyInvite() {
 }
 window.addEventListener('hashchange', applyInvite);
 applyInvite();
-if (socket.connected) restoreRoom();
+if (socket.connected) { sampleClock(); restoreRoom(); }
 
 $('try-demo').addEventListener('click', async () => {
   if (joining) return;

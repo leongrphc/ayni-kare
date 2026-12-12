@@ -109,6 +109,19 @@ input::placeholder { color: #aaa1bd; }
 .room-grid { display: grid; grid-template-columns: minmax(0, 2.25fr) minmax(260px, 1fr); gap: 20px; padding-bottom: 32px; }
 .notice { color: var(--peach); margin-bottom: 13px; overflow-wrap: anywhere; }
 .room-mobile-nav { display: none; }
+.playing-title { color: var(--paper); font-size: .92rem; font-weight: 800; margin-top: 9px; overflow-wrap: anywhere; }
+.queue { margin: 13px 0 16px; padding: 13px 15px; }
+.queue summary { cursor: pointer; font-size: .92rem; font-weight: 800; }
+#queue-count { display: inline-block; margin-left: 6px; padding: 2px 7px; border-radius: 10px; background: #363052; color: var(--muted); font-size: .72rem; }
+.queue-hint { margin: 9px 0 0; color: var(--muted); font-size: .8rem; }
+.queue-items { list-style: decimal; margin: 9px 0 0; padding-left: 22px; }
+.queue-items li { padding: 10px 0; border-bottom: 1px solid var(--line); color: var(--paper); overflow-wrap: anywhere; }
+.queue-items li > div:first-child { display: inline-block; max-width: 100%; vertical-align: top; }
+.queue-items li p { margin-top: 4px; color: var(--muted); font-size: .74rem; }
+.queue-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.queue-actions button, #guests button, .admission-control { min-height: 34px; padding: 4px 8px; font-size: .73rem; }
+.queue-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 12px; }
+#queue-note:not(:empty), #admission-note:not(:empty), #chat-muted { margin-top: 7px; }
 .mode-bar { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 4px; }
 .mode-bar button, .reaction-bar button { border: 1px solid transparent; border-radius: 7px; color: var(--muted); background: transparent; min-height: 36px; padding: 5px 10px; font-size: .8rem; font-weight: 800; }
 .mode-bar button[aria-pressed="true"] { color: var(--peach); background: #342b48; border-color: var(--line); }
@@ -118,6 +131,9 @@ input::placeholder { color: #aaa1bd; }
 .player p { padding: 18px; text-align: center; color: var(--muted); font-size: .95rem; }
 .player video, .player iframe { width: 100%; height: 100%; border: 0; }
 .player-controls { margin-top: 10px; align-items: center; }
+.playback-finished { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); font-size: .84rem; }
+.playback-finished > div { min-width: 0; overflow-wrap: anywhere; }
+#next-video-error:not(:empty) { margin-top: 4px; color: #ffb6aa; }
 #playback-time { color: var(--muted); font-size: .79rem; font-variant-numeric: tabular-nums; }
 .media-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 11px; border-radius: 9px; border: 1px solid var(--line); margin-top: 9px; background: var(--panel); }
 .media-error p { color: #ffb6aa; font-size: .84rem; flex: 1 1 180px; }
@@ -128,6 +144,10 @@ input::placeholder { color: #aaa1bd; }
 .stage:fullscreen { display: grid; place-items: center; background: #080719; }
 .stage:fullscreen .player { width: 100%; max-height: 100%; border: 0; border-radius: 0; }
 .screen-tools p, #catalog-status { color: var(--muted); font-size: .81rem; }
+#screen-player { position: relative; }
+#screen-status { position: absolute; inset: 0; display: grid; place-items: center; background: #080719; }
+#screen-caption { flex-basis: 100%; }
+#screen-caption:empty { display: none; }
 .reaction-bar { margin-block: 5px; }
 .reaction-bar button { padding-inline: 7px; font-size: 1.04rem; }
 .reaction-bar button:hover { background: var(--panel); border-color: var(--line); }
@@ -166,7 +186,8 @@ input::placeholder { color: #aaa1bd; }
 .side-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .side-title span { font-size: .75rem; color: var(--muted); }
 #guests { display: flex; gap: 6px; flex-wrap: wrap; padding: 0; list-style: none; }
-#guests li { padding: 3px 8px; border-radius: 6px; background: #363052; font-size: .73rem; overflow-wrap: anywhere; }
+#guests li { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; background: #363052; font-size: .73rem; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
+.admission-control { align-self: flex-start; margin: 0 0 8px; }
 #messages { height: 225px; flex: 1 1 225px; overflow: auto; padding: 9px 0; margin: 0 0 12px; border-top: 1px solid var(--line); list-style: none; }
 #messages li { padding: 5px 0; font-size: .85rem; overflow-wrap: anywhere; }
 #messages strong { margin-right: 6px; color: var(--peach); }
@@ -181,6 +202,9 @@ input::placeholder { color: #aaa1bd; }
 .invite-dialog form { display: grid; gap: 13px; }
 .invite-dialog form p { color: var(--muted); font-size: .84rem; }
 .invite-dialog form button { justify-self: end; }
+.guest-dialog > p { margin-top: 9px; color: var(--muted); overflow-wrap: anywhere; }
+.guest-dialog .error:not(:empty) { color: #ffb6aa; }
+.guest-actions { display: grid; gap: 8px; margin: 12px 0; }
 
 .info { max-width: 800px; padding-block: 50px; }
 .info h1 { font-family: 'Barlow Semi Condensed', system-ui, sans-serif; font-size: clamp(2.65rem, 8vw, 5rem); line-height: .97; }
@@ -199,7 +223,7 @@ input::placeholder { color: #aaa1bd; }
   .method-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .room-mobile-nav { display: flex; gap: 8px; position: sticky; top: 0; z-index: 2; padding: 6px 0; margin-bottom: 6px; background: var(--ink); }
   .room-mobile-nav a { display: grid; place-items: center; padding: 4px 12px; min-height: 36px; background: var(--panel); color: var(--paper); border: 1px solid var(--line); border-radius: 8px; font-size: .79rem; }
-  #stage, #room-chat { scroll-margin-top: 55px; }
+  #stage, #room-chat, #video-queue { scroll-margin-top: 55px; }
 }
 @media (max-width: 580px) {
   .shell { width: calc(100% - 32px); }
@@ -217,4 +241,7 @@ input::placeholder { color: #aaa1bd; }
   .info-list { grid-template-columns: 1fr; }
   input, select { font-size: 16px; }
   .mode-bar button, .reaction-bar button, .call-tools .button { min-height: 44px; }
+  .queue-actions button, #guests button, .admission-control { min-height: 44px; }
+  .queue-form { grid-template-columns: 1fr; }
+  .queue-form button { justify-self: start; }
 }

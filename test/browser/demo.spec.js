@@ -24,10 +24,12 @@ test('masaüstü oda sahibi ve mobil katılımcı örnek videoyu birlikte izler'
       const video = document.querySelector('#player video');
       return video && !video.paused && video.currentTime > 0.15;
     });
-    await page.getByRole('button', { name: 'Duraklat' }).click();
+    await page.getByRole('button', { name: 'Duraklat', exact: true }).click();
     await participant.waitForFunction(() => document.querySelector('#player video').paused);
     await page.getByRole('slider', { name: 'Oynatma konumu' }).fill('8');
     await participant.waitForFunction(() => Math.abs(document.querySelector('#player video').currentTime - 8) < 0.3);
+    await page.getByRole('slider', { name: 'Oynatma konumu' }).fill('8.4');
+    await participant.waitForFunction(() => Math.abs(document.querySelector('#player video').currentTime - 8.4) < 0.13);
 
     await participant.getByRole('textbox', { name: 'Mesaj' }).fill('Oynatma eşitlendi.');
     await participant.getByRole('button', { name: 'Gönder' }).click();

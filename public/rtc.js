@@ -2,9 +2,14 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
   const roles = ['mic', 'camera', 'screenVideo', 'screenAudio'];
   const kinds = ['audio', 'video', 'video', 'audio'];
   const peers = new Map();
+  const pendingSignals = [];
   const local = {};
   const screen = document.getElementById('screen-video');
   const screenStatus = document.getElementById('screen-status');
+  const screenCaption = document.getElementById('screen-caption');
+  const screenHelp = document.getElementById('screen-help');
+  const enableScreenAudio = document.getElementById('enable-screen-audio');
+  const retryScreen = document.getElementById('retry-screen');
   const share = document.getElementById('share-screen');
   const mic = document.getElementById('av-mic');
   const camera = document.getElementById('av-camera');
@@ -17,6 +22,9 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
   let display;
   let choosingScreen = false;
   let generation = 0;
+  let screenPlaybackVersion = 0;
+  let screenAudioAvailable = false;
+  let screenAudioBlocked = false;
 
   tiles.append(localTile.element);
 
@@ -47,6 +55,26 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
     tryPlay(element);
   }
 
+  function playScreen() {
+    if (!screen.srcObject) return;
+    const version = ++screenPlaybackVersion;
+    screen.play().then(() => {
+      if (version !== screenPlaybackVersion) return;
+      if (!screen.muted) screenAudioBlocked = false;
+      renderScreen();
+    }).catch((error) => {
+      if (version !== screenPlaybackVersion || screen.muted || error.name !== 'NotAllowedError') return;
+      screenAudioBlocked = true;
+      screen.muted = true;
+      screen.play().catch(() => {});
+      renderScreen();
+    });
+  }
+
+  function setText(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+  }
+
   function send(to, signal) {
     if (socket.connected) socket.emit('rtc', { to, ...signal });
   }
@@ -55,6 +83,7 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
     const peer = peers.get(id);
     if (!peer) return;
     peers.delete(id);
+    clearTimeout(peer.recoveryTimer);
     peer.pc.close();
     peer.tile.element.remove();
     peer.audio.remove();
@@ -77,11 +106,43 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
   }
 
   async function offer(peer, restart = false) {
+    if (restart && peer.pc.signalingState === 'have-local-offer') await peer.pc.setLocalDescription({ type: 'rollback' });
     await bindTracks(peer);
     if (peer.pc.signalingState !== 'stable') return;
     const description = await peer.pc.createOffer({ iceRestart: restart });
     await peer.pc.setLocalDescription(description);
     send(peer.id, { description: peer.pc.localDescription.toJSON() });
+  }
+
+  function waitForConnection(peer, delay) {
+    clearTimeout(peer.recoveryTimer);
+    peer.recoveryTimer = setTimeout(() => {
+      if (peers.get(peer.id) !== peer) return;
+      if (peer.retrying) {
+        peer.retrying = false;
+        peer.stalled = peer.pc.connectionState !== 'connected';
+        if (peer.stalled) status.textContent = 'Bir katılımcıyla medya bağlantısı kurulamadı.';
+        renderScreen();
+      } else if (peer.pc.connectionState !== 'connected') {
+        recoverPeer(peer);
+      }
+    }, delay);
+  }
+
+  function recoverPeer(peer, requested = false) {
+    if (peer.retrying || !socket.connected) return;
+    if (!requested && peer.retried) {
+      peer.stalled = true;
+      renderScreen();
+      return;
+    }
+    peer.retried = true;
+    peer.retrying = true;
+    peer.stalled = false;
+    waitForConnection(peer, 12_000);
+    if (peer.initiator) enqueue(peer, () => offer(peer, true));
+    else send(peer.id, { retry: true });
+    renderScreen();
   }
 
   function connectPeer(id) {
@@ -93,33 +154,92 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
     const peer = {
       id, pc, tile, audio, queue: Promise.resolve(), candidates: [],
       camera: new MediaStream(), voice: new MediaStream(), screen: new MediaStream(),
-      initiator: socket.id < id, restarted: false,
+      initiator: socket.id < id, retried: false, retrying: false, stalled: false,
     };
     peers.set(id, peer);
 
     pc.onicecandidate = ({ candidate }) => { if (candidate) send(id, { candidate: candidate.toJSON() }); };
     pc.ontrack = ({ transceiver, track }) => {
       const index = pc.getTransceivers().indexOf(transceiver);
+      if (index < 0 || index >= roles.length) return;
       const media = index === 0 ? peer.voice : index === 1 ? peer.camera : peer.screen;
       media.addTrack(track);
       if (index === 0) { attach(audio, media); tryPlay(audio); }
       if (index === 1) { attach(tile.video, media, true); tryPlay(tile.video); }
+      if (index === 2) {
+        for (const event of ['mute', 'unmute', 'ended']) track.addEventListener(event, renderScreen);
+      }
       refresh();
     };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' && peer.initiator && !peer.restarted) {
-        peer.restarted = true;
-        enqueue(peer, () => offer(peer, true));
-      } else if (pc.connectionState === 'failed') {
-        status.textContent = 'Bağlantı kurulamadı. Farklı ağlarda sunucunun TURN ayarını kontrol et.';
+      if (peers.get(id) !== peer) return;
+      if (pc.connectionState === 'connected') {
+        clearTimeout(peer.recoveryTimer);
+        peer.retried = peer.retrying = peer.stalled = false;
+        if (![...peers.values()].some((entry) => entry.stalled) &&
+          status.textContent === 'Bir katılımcıyla medya bağlantısı kurulamadı.') status.textContent = '';
+      } else if (!peer.retrying && pc.connectionState === 'failed') {
+        recoverPeer(peer);
+      } else if (!peer.retrying && pc.connectionState === 'disconnected') {
+        waitForConnection(peer, 4000);
       }
+      renderScreen();
     };
+    pc.oniceconnectionstatechange = renderScreen;
     if (peer.initiator) {
       for (const kind of kinds) pc.addTransceiver(kind, { direction: 'sendrecv' });
       enqueue(peer, () => offer(peer));
     }
+    waitForConnection(peer, 12_000);
     return peer;
   }
+
+  function renderScreen() {
+    const sharer = room?.guests.find((guest) => guest.id === room.screen);
+    const self = Boolean(sharer && sharer.id === socket.id);
+    const peer = sharer && !self ? peers.get(sharer.id) : null;
+    const stream = self ? display : peer?.screen;
+    const track = stream?.getVideoTracks()[0];
+    const media = track ? stream : null;
+    const audio = Boolean(sharer && !self && room.screenAudio);
+    if (screen.srcObject !== media || screenAudioAvailable !== audio) {
+      screenPlaybackVersion += 1;
+      screenAudioAvailable = audio;
+      screenAudioBlocked = false;
+      screen.muted = !audio;
+      screen.srcObject = media;
+      playScreen();
+    }
+    const connected = !peer || peer.pc.connectionState === 'connected';
+    const visible = Boolean(media && connected && !track.muted && track.readyState === 'live' && screen.videoWidth);
+    const unavailable = Boolean(sharer && !self && !window.RTCPeerConnection);
+    screen.hidden = !media;
+    screenStatus.hidden = visible;
+    let message = 'Henüz ekran paylaşan yok.';
+    if (unavailable) message = 'Bu tarayıcı canlı ekran yayınını desteklemiyor.';
+    else if (peer?.stalled) message = 'Yayına bağlanılamadı. Yeniden bağlanmayı dene.';
+    else if (peer?.retrying || peer?.pc.connectionState === 'disconnected') message = 'Yayın bağlantısı yenileniyor…';
+    else if (sharer) message = 'Yayın görüntüsü bekleniyor…';
+    setText(screenStatus, message);
+    setText(screenCaption, sharer ? (self ? 'Ekranını paylaşıyorsun.' : sharer.name + ' ekranını paylaşıyor.') +
+      (room.screenAudio ? ' Yayın sesi var.' : ' Paylaşım sessiz.') : '');
+    screenHelp.hidden = Boolean(sharer);
+    enableScreenAudio.hidden = !screenAudioBlocked || !audio;
+    retryScreen.hidden = !peer?.stalled;
+    share.hidden = Boolean(sharer && !self);
+    share.disabled = choosingScreen || !socket.connected;
+    setText(share, self ? 'Paylaşımı durdur' : 'Ekranı paylaş');
+  }
+
+  for (const event of ['loadeddata', 'resize', 'playing', 'emptied']) screen.addEventListener(event, renderScreen);
+  enableScreenAudio.addEventListener('click', () => {
+    screen.muted = false;
+    playScreen();
+  });
+  retryScreen.addEventListener('click', () => {
+    const peer = peers.get(room?.screen);
+    if (peer) recoverPeer(peer, true);
+  });
 
   function refresh() {
     const own = room?.guests.find((guest) => guest.id === socket.id);
@@ -134,15 +254,7 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
       attach(localTile.video, new MediaStream([local.camera]), true);
     }
 
-    const sharer = room?.guests.find((guest) => guest.id === room.screen);
-    const stream = sharer?.id === socket.id ? display : peers.get(sharer?.id)?.screen;
-    const hasVideo = Boolean(stream?.getVideoTracks().length);
-    attach(screen, hasVideo ? stream : null, sharer?.id === socket.id);
-    screen.hidden = !hasVideo;
-    screenStatus.hidden = hasVideo;
-    screenStatus.textContent = sharer ? sharer.name + ' ekranını paylaşıyor. Görüntü bekleniyor…' : 'Henüz ekran paylaşan yok.';
-    share.disabled = choosingScreen || Boolean(sharer && sharer.id !== socket.id);
-    share.textContent = sharer?.id === socket.id ? 'Paylaşımı durdur' : 'Ekranı paylaş';
+    renderScreen();
     mic.textContent = own?.mic ? 'Mikrofonu kapat' : 'Mikrofonu aç';
     camera.textContent = own?.camera ? 'Kamerayı kapat' : 'Kamerayı aç';
     mic.setAttribute('aria-pressed', String(own?.mic ?? false));
@@ -165,29 +277,58 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
         if (shared || owner.mic || owner.camera || guest.mic || guest.camera) connectPeer(guest.id);
       }
     }
+    const buffered = pendingSignals.splice(0);
+    for (const entry of buffered) receiveSignal(entry.signal, entry.at);
     refresh();
   }
 
-  socket.on('rtc', ({ from, description, candidate }) => {
-    if (!room?.guests.some((guest) => guest.id === from) || !window.RTCPeerConnection) return;
+  async function addCandidate(peer, candidate) {
+    try { await peer.pc.addIceCandidate(candidate); }
+    catch (error) { if (error.name !== 'OperationError') throw error; }
+  }
+
+  function candidateMatches(peer, candidate) {
+    const remote = peer.pc.remoteDescription;
+    if (!remote) return false;
+    const fragment = candidate.usernameFragment;
+    return !fragment || remote.sdp.split(/\r?\n/).includes('a=ice-ufrag:' + fragment);
+  }
+
+  function receiveSignal(signal, at = performance.now()) {
+    const { room: code, from, description, candidate, retry } = signal;
+    if (performance.now() - at > 5000 || !window.RTCPeerConnection) return;
+    if (!room?.guests.some((guest) => guest.id === from) || (code && code !== room.code)) {
+      if (code && pendingSignals.length < 64) pendingSignals.push({ signal, at });
+      return;
+    }
+    if (retry) {
+      const peer = peers.get(from);
+      if (peer?.initiator) recoverPeer(peer, true);
+      return;
+    }
     const peer = peers.get(from) ?? connectPeer(from);
     enqueue(peer, async () => {
       if (description) {
         if ((description.type === 'offer') === peer.initiator) return;
+        if (description.type === 'answer' && peer.pc.signalingState !== 'have-local-offer') return;
         await peer.pc.setRemoteDescription(description);
-        for (const pending of peer.candidates.splice(0)) await peer.pc.addIceCandidate(pending);
+        for (const pending of peer.candidates.splice(0)) {
+          if (candidateMatches(peer, pending)) await addCandidate(peer, pending);
+        }
         if (description.type === 'offer') {
           for (const transceiver of peer.pc.getTransceivers()) transceiver.direction = 'sendrecv';
           await bindTracks(peer);
           await peer.pc.setLocalDescription(await peer.pc.createAnswer());
           send(from, { description: peer.pc.localDescription.toJSON() });
         }
+        renderScreen();
       } else if (candidate) {
-        if (peer.pc.remoteDescription) await peer.pc.addIceCandidate(candidate);
-        else peer.candidates.push(candidate);
+        if (candidateMatches(peer, candidate)) await addCandidate(peer, candidate);
+        else if (peer.candidates.length < 64) peer.candidates.push(candidate);
       }
     });
-  });
+  }
+  socket.on('rtc', receiveSignal);
 
   function updateTracks() {
     for (const peer of peers.values()) enqueue(peer, () => bindTracks(peer));
@@ -205,8 +346,12 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
     mic.disabled = camera.disabled = true;
     status.textContent = '';
     try {
-      if (previous) delete local[type];
-      else {
+      if (previous) {
+        delete local[type];
+        previous.stop();
+        updateTracks();
+        refresh();
+      } else {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: type === 'mic' ? { echoCancellation: true, noiseSuppression: true } : false,
           video: type === 'camera' ? { width: { ideal: 640 }, height: { ideal: 360 } } : false,
@@ -215,17 +360,19 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
         if (generation !== version) { track.stop(); return; }
         local[type] = track;
         track.addEventListener('ended', () => {
-          if (local[type] === track) changeDevice(type, control);
-        });
+          if (local[type] !== track) return;
+          delete local[type];
+          updateTracks();
+          refresh();
+          request('av-state', { mic: Boolean(local.mic), camera: Boolean(local.camera) });
+        }, { once: true });
       }
       const result = await request('av-state', { mic: Boolean(local.mic), camera: Boolean(local.camera) });
-      if (generation !== version) { previous?.stop(); return; }
+      if (generation !== version) return;
       if (result.error) throw new Error(result.error);
-      previous?.stop();
     } catch (error) {
-      if (generation !== version) { previous?.stop(); return; }
-      if (previous) local[type] = previous;
-      else { local[type]?.stop(); delete local[type]; }
+      if (generation !== version) return;
+      if (!previous) { local[type]?.stop(); delete local[type]; }
       status.textContent = error.name === 'NotAllowedError' ? 'Tarayıcı cihaz erişimine izin vermedi.' :
         error.name === 'NotFoundError' ? 'Uygun mikrofon veya kamera bulunamadı.' : error.message;
     } finally {
@@ -267,11 +414,22 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
       display = stream;
       [local.screenVideo] = stream.getVideoTracks();
       [local.screenAudio] = stream.getAudioTracks();
+      if (!local.screenVideo) {
+        endDisplay(false);
+        status.textContent = 'Paylaşılabilir ekran görüntüsü alınamadı.';
+        return;
+      }
       local.screenVideo.addEventListener('ended', () => endDisplay(true), { once: true });
-      const result = await request('screen-state', true);
+      const audioTrack = local.screenAudio;
+      audioTrack?.addEventListener('ended', () => {
+        if (local.screenAudio !== audioTrack) return;
+        delete local.screenAudio;
+        updateTracks();
+        request('screen-state', { sharing: true, audio: false });
+      }, { once: true });
+      const result = await request('screen-state', { sharing: true, audio: Boolean(audioTrack) });
       if (version !== generation) return;
       if (result.error) { endDisplay(false); status.textContent = result.error; }
-      else if (!local.screenAudio) status.textContent = 'Ekran paylaşılıyor. Ses için paylaşım penceresinde sekme sesini seçebilirsin.';
     } catch (error) {
       if (version === generation) status.textContent = error.name === 'NotAllowedError' ? 'Ekran paylaşımı başlatılmadı.' : error.message;
     } finally {
@@ -290,8 +448,10 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
   });
 
   function reset() {
+    const stoppedCapture = Boolean(display || local.mic || local.camera);
     generation += 1;
     room = null;
+    pendingSignals.length = 0;
     endDisplay(false);
     for (const track of Object.values(local)) track?.stop();
     for (const key of Object.keys(local)) delete local[key];
@@ -300,6 +460,7 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
     status.textContent = '';
     retryAudio.hidden = true;
     refresh();
+    return stoppedCapture;
   }
 
   return { update, reset };

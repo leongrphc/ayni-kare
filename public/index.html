@@ -14,6 +14,7 @@
   <script src="/vendor/hls.js" defer></script>
   <script src="/rtc.js" defer></script>
   <script src="/catalog-ui.js" defer></script>
+  <script src="/room-tools.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -92,14 +93,14 @@
     <p class="connection-line" id="room-connection" role="status" hidden></p>
     <p class="notice" id="room-notice" aria-live="polite"></p>
     <nav class="room-mobile-nav" aria-label="Oda bölümleri">
-      <a href="#stage">Oynatıcı</a><a href="#room-chat">Sohbet</a>
+      <a href="#stage">Oynatıcı</a><a href="#video-queue" id="queue-jump">Sıra</a><a href="#room-chat">Sohbet</a>
     </nav>
     <div class="room-grid">
       <section aria-label="Ortak oynatıcı">
         <div class="mode-bar" role="group" aria-label="İzleme yöntemi" id="room-modes">
           <button type="button" data-mode="youtube">YouTube</button><button type="button" data-mode="screen">Ekran</button><button type="button" data-mode="link">Özel bağlantı</button><button type="button" data-mode="film">Film ve dizi</button>
         </div>
-        <div class="stage" id="stage">
+        <div class="stage" id="stage" tabindex="-1">
           <div class="player" id="player"></div>
           <div class="player" id="screen-player" hidden>
             <video id="screen-video" playsinline autoplay hidden aria-label="Paylaşılan ekran"></video>
@@ -107,6 +108,7 @@
           </div>
           <div id="reaction-layer" class="reaction-layer" aria-hidden="true"></div>
         </div>
+        <p class="playing-title" id="playing-title" hidden></p>
         <div class="player-controls" id="player-controls" hidden>
           <button type="button" class="button secondary" id="toggle" hidden>Oynat</button>
           <input type="range" min="0" max="0" step="0.1" value="0" aria-label="Oynatma konumu" id="seek" hidden>
@@ -114,20 +116,38 @@
           <button type="button" class="button secondary" id="resume" hidden>Videoyu başlat</button>
           <button type="button" class="button secondary" id="resync" hidden>Eşitle</button>
         </div>
+        <div class="playback-finished" id="playback-finished" hidden>
+          <div><p id="playback-finished-status" role="status"></p><p class="field-tip" id="next-video-error" role="status"></p></div>
+          <button type="button" class="button primary" id="next-video" hidden>Sıradakini oynat</button>
+        </div>
         <div class="media-error" id="media-error" hidden>
           <p role="status" id="media-error-note"></p>
           <button class="button secondary" type="button" id="retry-media">Yeniden yükle</button>
           <a class="button secondary" id="external-media" target="_blank" rel="noopener noreferrer" hidden>YouTube’da aç ↗</a>
         </div>
         <div id="screen-tools" class="screen-tools" hidden>
+          <p id="screen-caption" role="status"></p>
           <button class="button primary" type="button" id="share-screen">Ekranı paylaş</button>
-          <p>Ses için bir sekme seçip paylaşım penceresindeki ses seçeneğini aç.</p>
+          <button class="button secondary" type="button" id="enable-screen-audio" hidden>Yayın sesini aç</button>
+          <button class="button secondary" type="button" id="retry-screen" hidden>Yayına yeniden bağlan</button>
+          <p id="screen-help">Ses için bir sekme seçip paylaşım penceresindeki ses seçeneğini aç.</p>
         </div>
         <div class="reaction-bar" role="group" aria-label="Tepki gönder" id="reactions">
           <button type="button" aria-label="Kalp">❤️</button><button type="button" aria-label="Gülme">😂</button><button type="button" aria-label="Alkış">👏</button><button type="button" aria-label="Şaşırma">😮</button><button type="button" aria-label="Ateş">🔥</button>
           <span class="sr-only" id="reaction-notice" aria-live="polite"></span>
         </div>
         <div class="display-tools"><button id="fullscreen" type="button" class="button secondary" hidden>Tam ekran</button><label id="volume-control" hidden>Ses düzeyi<input id="volume" type="range" min="0" max="1" value="1" step=".05"></label></div>
+        <details class="queue card" id="video-queue">
+          <summary>Video sırası <span id="queue-count">0</span></summary>
+          <p class="queue-hint" id="queue-hint">Odadaki herkes video önerebilir. Videoyu oda sahibi oynatıcıya alır.</p>
+          <ol id="queue-items" class="queue-items" aria-label="Sıradaki videolar"></ol>
+          <p class="queue-hint" id="queue-empty">Sırada video yok.</p>
+          <form id="queue-form" class="queue-form">
+            <label>Video adresi<input name="url" type="url" required maxlength="2048" placeholder="https://…"></label>
+            <button class="button secondary" type="submit">Sıraya ekle</button>
+          </form>
+          <p id="queue-note" class="field-tip" role="status"></p>
+        </details>
         <section class="catalog" id="catalog" aria-label="Video arama" hidden>
           <form id="catalog-form">
             <label><span id="catalog-label">Video ara</span><input name="q" type="search" maxlength="100" required minlength="2"></label>
@@ -153,6 +173,8 @@
         <div class="call-tiles" id="call-tiles"></div>
         <div class="side-title"><h2>Oda sohbeti</h2><span id="guest-count"></span></div>
         <ul id="guests" aria-label="Katılımcılar"></ul>
+        <button class="button secondary admission-control" id="admission-toggle" type="button" hidden>Katılımı duraklat</button>
+        <p class="field-tip" id="admission-note" role="status"></p>
         <p class="chat-empty" id="chat-empty">Odaya ilk mesajı yaz.</p>
         <ol id="messages" role="log" aria-label="Mesajlar" tabindex="0" aria-relevant="additions"></ol>
         <button class="button secondary chat-jump" id="chat-jump" type="button" hidden>Yeni mesajlara git ↓</button>
@@ -161,6 +183,7 @@
           <button class="button primary" type="submit">Gönder</button>
           <p class="error" aria-live="polite"></p>
         </form>
+        <p class="field-tip" id="chat-muted" role="status" hidden>Oda sahibi mesaj, tepki ve video önerilerini senin için duraklattı.</p>
       </aside>
     </div>
   </main>
@@ -171,6 +194,17 @@
       <p id="invite-help">Bağlantıyı seçip kopyalayabilir veya doğrudan paylaşabilirsin.</p>
       <button class="button secondary">Kapat</button>
     </form>
+  </dialog>
+  <dialog id="guest-dialog" class="card invite-dialog guest-dialog" aria-labelledby="guest-dialog-title">
+    <h2 id="guest-dialog-title">Katılımcıyı yönet</h2>
+    <p id="guest-dialog-name"></p>
+    <div class="guest-actions">
+      <button class="button secondary" id="guest-mute" type="button">Yazılı etkileşimi duraklat</button>
+      <button class="button secondary" data-action="transfer" type="button">Oda sahipliğini devret</button>
+      <button class="button secondary" data-action="remove" type="button">Odadan çıkar</button>
+    </div>
+    <p class="error" id="guest-dialog-error" role="status"></p>
+    <form method="dialog"><button class="button text-button">Kapat</button></form>
   </dialog>
   <footer class="footer shell">
     <a class="brand" href="/">Aynı Kare</a>
