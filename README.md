@@ -16,7 +16,7 @@ npm start
 ## Müşteri demosu
 
 1. Ana sayfadaki **Örnek odayı dene** düğmesiyle davetli bir oda aç. Örnek video uygulamayla gelir ve harici video hesabı veya API anahtarı gerektirmez.
-2. **Daveti kopyala** ile bağlantıyı ikinci bir tarayıcıda veya telefonda aç. Görünen adını girerek katıl.
+2. **Davet et** penceresinden bağlantıyı kopyala veya paylaş ve ikinci bir tarayıcıda ya da telefonda aç. Görünen adını girerek katıl.
 3. Oynat, duraklat ve sarmayı dene. Oynatma sürerken başka bir cihazla odaya girip izleyicinin güncel konumdan başladığını gör. İkinci cihazdan sohbet mesajı ve tepki gönder.
 4. Ekran moduna geçip masaüstündeki bir sekmeyi ses seçeneğiyle paylaş. Kamera ve mikrofonu katılımcı kontrollerinden dene.
 5. Misafir olarak bir video öner. Oda sahibinde **Video sırası** bölümünü aç. Videoyu elle oynatıcıya alabilir veya mevcut video bitince **Sıradakini oynat** düğmesini kullanabilirsin.
@@ -41,7 +41,9 @@ Kurulu Chrome’u kullanmak için PowerShell’de `$env:BROWSER_PATH = 'C:/Progr
 - **Video sırası.** Odaya katılan herkes doğrudan bağlantıdan veya oynatılabilir katalog sonucundan video önerebilir. Oda sahibi 30 öğeye kadar olan sırayı değiştirebilir, öneriyi silebilir veya oynatıcıya alabilir. Sıradan elle seçilen video duraklatılmış açılır. Mevcut video bitince **Sıradakini oynat** ilk öneriyi başlatır. **Baştan oynat** ile biten videoyu tekrar başlatabilirsin.
 - **Katılımcı yönetimi.** Oda sahibi yazılı mesajları, tepkileri ve video önerilerini kişi bazında duraklatabilir, bir katılımcıyı odadan çıkarabilir veya sahipliği devredebilir. Çıkarma, katılımcının mevcut bağlantısını ve odaya dönüş anahtarını kapatır. Yeni katılımları duraklatmak odayı açık listeden geçici olarak kaldırır. Mevcut katılımcılar dönüş anahtarlarıyla geri gelebilir.
 
-Oda ayarları, video sırası, oynatma noktası ve son 80 sohbet mesajı SQLite’ta kalır. Sunucu yeniden başladıktan sonra video son kaydedilen konumda duraklatılmış olarak açılır. Oda boş kaldığında varsayılan 24 saatlik saklama süresi başlar. Geçici bağlantı kesintisinde oda sahibi 25 saniye içinde dönebilir. Odadan bilerek ayrılırsa sahiplik hemen sıradaki bağlı katılımcıya geçer. Misafir dönüş anahtarı sekmenin oturum depolamasında tutulur.
+**Klavye kısayolları.** Oynatıcıda `Boşluk` veya `K` oynatır ya da duraklatır, `←` ve `→` 10 saniye sarar, `F` tam ekranı, `M` sesi açıp kapatır. Kısayollar bir metin alanına yazarken çalışmaz.
+
+Oda ayarları, video sırası, oynatma noktası ve son 80 sohbet mesajı SQLite’ta kalır. Sunucu yeniden başladıktan sonra video son kaydedilen konumda duraklatılmış olarak açılır. Oda boş kaldığında varsayılan 24 saatlik saklama süresi başlar. Geçici bağlantı kesintisinde oda sahibi 25 saniye içinde dönebilir. Odadan bilerek ayrılırsa sahiplik hemen sıradaki bağlı katılımcıya geçer. Misafir dönüş anahtarı sekmenin oturum depolamasında, görünen ad ise tarayıcının yerel depolamasında tutulur.
 
 Paylaşılan oynatmada kısa sarmalar da katılımcılara uygulanır. Yeni katılan izleyici odanın güncel konumuyla başlar. Tarayıcı otomatik oynatmayı engellerse izleyici **Videoyu başlat** düğmesine basabilir.
 
@@ -49,9 +51,13 @@ Parolalı oda daveti, parola o sekmede girildiyse parolayı URL parçasında ta�
 
 Yayın bağlantısı kesildiğinde uygulama medya bağlantısını yeniden kurmayı dener. Gerekirse izleyici **Yayına yeniden bağlan** düğmesini kullanabilir. Yayıncının oda bağlantısı kesilirse yerel kamera, mikrofon ve ekran yakalama durur. Yayıncı geri döndüğünde bunları yeniden açabilir. [WebRTC bağlantı yenileme belgeleri](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Session_lifetime#ice_restart)
 
+## Güvenlik
+
+Sunucu her yanıtta içerik güvenliği politikası (CSP), `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options` ve `Permissions-Policy` başlıklarını gönderir. CSP yalnızca uygulamanın kendi betiklerine ve YouTube oynatıcısına izin verir. Özel bağlantı modundaki video ve HLS kaynakları için medya ve ağ bağlantılarına açıktır. Aynı adresten art arda oda açma ve hatalı oda parolası denemeleri sınırlanır. Uygulama üçüncü taraf yazı tipi veya analiz betiği yüklemez.
+
 ## Tek sunucuda dağıtım
 
-Node.js kurulumu için `.env.example` dosyasını `.env` olarak kopyala ve **Sunucu ayarları** tablosunu kullan. Çalıştırılabilir sürümü `npm ci --omit=dev` ve `npm start` ile kur. `/healthz` süreci ve oda veritabanını kontrol eder.
+Node.js kurulumu için `.env.example` dosyasını `.env` olarak kopyala ve **Sunucu ayarları** tablosunu kullan. Çalıştırılabilir sürümü `npm ci --omit=dev` ve `npm start` ile kur. `/healthz` süreci ve oda veritabanını kontrol eder. Süreç `SIGTERM` veya `SIGINT` aldığında açık odaları kaydedip bağlantıları kapatır.
 
 Docker ile çalıştırmak için `.env` dosyasında kapsayıcı portunu 3000 olarak bırak.
 
@@ -75,7 +81,9 @@ Kapsayıcı yeniden oluşturulduğunda oda verisi için `/app/data` birimini kor
 | `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Tarayıcılar doğrudan bağlanamadığında kullanılan TURN sunucusu. TURN yapılandırılmadığında STUN ve doğrudan bağlantı denenir. |
 | `WATCH_LIBRARY` | Oynatma hakkına sahip olduğun katalog kayıtlarının bulunduğu JSON dosyasının yolu. |
 | `SUPPORT_EMAIL` | İletişim sayfasında gösterilecek destek adresi. |
-| `PUBLIC_ORIGIN` | Sitemap için HTTPS dahil yayın adresi. |
+| `PUBLIC_ORIGIN` | Sitemap, robots.txt ve kanonik bağlantılar için HTTPS dahil yayın adresi. |
+| `TRUST_PROXY` | `1` olduğunda istemci adresi `X-Forwarded-For` başlığından okunur. Yalnızca uygulama güvenilir bir ters proxy arkasındaysa aç. |
+| `ROOM_CREATE_LIMIT` | Bir istemci adresinin 10 dakikada açabileceği oda sayısı. Varsayılan `30`. |
 
 `WATCH_LIBRARY` bir kayıt dizisi alır. `title` ve `video` gerekir. `type` için `movie` veya `series` kullan. `video` ve isteğe bağlı `info` alanları HTTPS adresleri alır. Özel katalogdaki bir dizi bölümü, `detail` alanında sezon ve bölüm bilgisiyle ayrı kayıt olarak eklenebilir.
 

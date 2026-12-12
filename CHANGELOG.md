@@ -1,5 +1,16 @@
 # Aynı Kare sürüm notları
 
+## 0.6.0 · Yeni tasarım
+
+- Arayüz baştan tasarlandı: yeni logo ve uygulama simgeleri, koyu grafit tema ve tek vurgu rengi, SVG ikon seti, sistem yazı tipleri. Harici Google Fonts bağımlılığı kaldırıldı.
+- Ana sayfada sekmeli oda açma ve katılma kartı, kartlı izleme yöntemi seçimi, “Nasıl çalışır”, özellikler, açık oda kartları, SSS ve yeni alt bilgi var. Davet bağlantısıyla gelen misafir sade bir katılma ekranı görüyor. Parola alanı yalnızca oda parola istediğinde açılıyor.
+- Oda ekranında oynatıcıyla birleşik kontrol çubuğu (tam ekranda da görünür), sessize alma, canlı yayın göstergesi ve oynatıcı üzerinde başlatma ve video sonu kartları var. Klavye kısayolları eklendi.
+- Katılımcılar avatar, oda sahibi tacı ve mikrofon/kamera durumuyla listeleniyor. Sohbette kendi mesajların vurgulanıyor, art arda mesajlar gruplanıyor. Sekme arka plandayken okunmamış mesaj sayısı başlıkta görünüyor.
+- Davet penceresi bağlantıyı ve oda kodunu gösteriyor, kopyalama ve paylaşma seçenekleri sunuyor. Katılma, ayrılma ve sahiplik değişikliği bildirimleri ve tepkilerde gönderen adı eklendi.
+- Bilgi sayfaları yeni şablona taşındı: içerik haritası, adım kartları ve ilgili bağlantılar. Tasarımlı 404 sayfası, `robots.txt`, Open Graph paylaşım görseli ve maskable uygulama simgesi eklendi.
+- Sunucu güvenlik başlıkları gönderiyor, oda açma ve parola denemelerini sınırlıyor ve kapanırken açık odaları kaydediyor.
+- Sayfa sunucuya bağlanmadan önce “Örnek odayı dene” veya oda formları kullanılırsa artık hata yerine bağlantı bekleniyor.
+
 ## 0.5.0 · Ortak oynatma
 
 - Kısa ve uzun sarma komutları odadaki oynatıcılara uygulanıyor. Geç katılan izleyici, ölçülen bağlantı gecikmesi hesaba katılarak odanın güncel konumundan başlıyor.

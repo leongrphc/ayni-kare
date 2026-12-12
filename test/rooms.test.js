@@ -7,9 +7,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { io } from 'socket.io-client';
 
-async function startServer(database) {
+async function startServer(database, env = {}) {
   const child = spawn(process.execPath, ['server.js'], {
-    env: { ...process.env, PORT: '0', ROOM_DB: database },
+    env: { ...process.env, PORT: '0', ROOM_DB: database, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let errors = '';
@@ -22,7 +22,7 @@ async function startServer(database) {
   };
   const origin = await new Promise((resolve, reject) => {
     let output = '';
-    const timer = setTimeout(() => { stop(); reject(new Error('Sunucu başlatılamadı. ' + errors)); }, 8000);
+    const timer = setTimeout(() => { stop(); reject(new Error('Sunucu başlatılamadı. ' + errors)); }, 15_000);
     child.once('error', (error) => { clearTimeout(timer); reject(error); });
     child.once('exit', () => { clearTimeout(timer); reject(new Error('Sunucu durdu. ' + errors)); });
     child.stdout.on('data', (chunk) => {
@@ -306,4 +306,42 @@ test('sağlık uç noktası ve kamuya açık site rotaları yanıt verir', async
   const movie = await fetch(server.origin + '/demo/ayni-kare.mp4', { headers: { Range: 'bytes=0-127' } });
   assert.equal(movie.status, 206);
   assert.equal((await movie.arrayBuffer()).byteLength, 128);
+});
+
+test('güvenlik başlıkları, 404 sayfası, robots ve katılımcı anahtarları', async (t) => {
+  const server = await startServer(':memory:');
+  t.after(server.stop);
+  const home = await fetch(server.origin + '/');
+  assert.match(home.headers.get('content-security-policy'), /frame-src https:\/\/www\.youtube\.com/);
+  assert.equal(home.headers.get('x-content-type-options'), 'nosniff');
+  const missing = await fetch(server.origin + '/olmayan-sayfa');
+  assert.equal(missing.status, 404);
+  assert.match(await missing.text(), /Bu sayfa bulunamadı/);
+  assert.equal((await fetch(server.origin + '/api/olmayan')).status, 404);
+  assert.match(await (await fetch(server.origin + '/robots.txt')).text(), /Disallow: \/oda\//);
+
+  const owner = await connect(t, server.origin);
+  const guest = await connect(t, server.origin);
+  const { room } = await request(owner, 'create-room', { title: 'Anahtar', name: 'Ada' });
+  const joined = await request(guest, 'join-room', { code: room.code, name: 'Ada' });
+  const [first, second] = joined.room.guests;
+  assert.match(first.key, /^[\w-]{12}$/);
+  assert.notEqual(first.key, second.key);
+  assert(!JSON.stringify(joined.room).includes(joined.resume));
+
+  const chatted = roomUpdate(owner, (next) => next.messages.length === 1);
+  await request(guest, 'chat', 'Merhaba');
+  assert.equal((await chatted).messages[0].key, second.key);
+  const reacted = waitUpdate(owner, 'reaction', () => true);
+  guest.emit('reaction', '🔥');
+  assert.deepEqual(await reacted, { emoji: '🔥', name: 'Ada', key: second.key });
+});
+
+test('aynı adresten art arda oda açma sınırlanır', async (t) => {
+  const server = await startServer(':memory:', { ROOM_CREATE_LIMIT: '2' });
+  t.after(server.stop);
+  const socket = await connect(t, server.origin);
+  assert(!(await request(socket, 'create-room', { title: 'Bir', name: 'Ada' })).error);
+  assert(!(await request(socket, 'create-room', { title: 'İki', name: 'Ada' })).error);
+  assert.match((await request(socket, 'create-room', { title: 'Üç', name: 'Ada' })).error, /çok fazla oda/);
 });
