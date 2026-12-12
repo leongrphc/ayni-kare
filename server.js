@@ -83,9 +83,15 @@ function createLimiter(limit, windowMs) {
 }
 const roomCreation = createLimiter(Number(process.env.ROOM_CREATE_LIMIT ?? 30), 10 * 60_000);
 const passwordFailures = createLimiter(10, 10 * 60_000);
+// Behind a trusted proxy, prefer Cloudflare's client header, then the hop the proxy appended last.
 const clientAddress = (socket) => {
-  const forwarded = trustProxy ? socket.handshake.headers['x-forwarded-for'] : null;
-  return (typeof forwarded === 'string' && forwarded.split(',')[0].trim()) || socket.handshake.address || 'unknown';
+  if (trustProxy) {
+    const { 'cf-connecting-ip': cloudflare, 'x-forwarded-for': forwarded } = socket.handshake.headers;
+    if (typeof cloudflare === 'string' && cloudflare.trim()) return cloudflare.trim();
+    const last = typeof forwarded === 'string' ? forwarded.split(',').at(-1).trim() : '';
+    if (last) return last;
+  }
+  return socket.handshake.address || 'unknown';
 };
 
 const contentSecurityPolicy = [
