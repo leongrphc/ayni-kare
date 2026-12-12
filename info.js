@@ -61,7 +61,7 @@ const guides = {
 const policies = {
   '/gizlilik': ['Gizlilik', 'Odayı kullanırken hangi bilgiler işlenir?', null, [
     ['Oda bilgileri', 'Görünen ad, oda durumu, video sırasındaki bağlantılar ve son 80 sohbet mesajı sunucunun oda veritabanında tutulur. Varsayılan kurulumda oda boş kaldıktan 24 saat sonra bu veriler silinir.'],
-    ['Tarayıcı ve medya', 'Görünen ad ve misafir dönüş anahtarı bu sekmenin oturum depolamasında tutulur. YouTube oynatıcısı, harici video ve katalog sağlayıcıları kendi bağlantılarını kullanır. Mikrofon, kamera ve ekran yalnızca izin verdiğinde açılır.'],
+    ['Tarayıcı ve medya', 'Görünen adın bu tarayıcının yerel depolamasında, misafir dönüş anahtarı ise yalnızca bu sekmenin oturum depolamasında tutulur. Uygulama üçüncü taraf yazı tipi veya analiz servisi yüklemez. YouTube oynatıcısı, harici video ve katalog sağlayıcıları kendi bağlantılarını kullanır. Mikrofon, kamera ve ekran yalnızca izin verdiğinde açılır.'],
   ]],
   '/kosullar': ['Kullanım koşulları', 'Her katılımcı paylaştığı içerik ve bağlantılardan sorumludur.', null, [
     ['Odayı kullanmak', 'İzleme ve paylaşma hakkın olan içerikleri ekle. Odaya davet ettiğin kişilerle oda parolasını paylaşabilirsin. Açık odalar oda listesinde görünür.'],
@@ -82,47 +82,109 @@ const pages = {
 const escape = (value) => String(value).replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[character]));
+const icon = (name) => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+const sprite = '<svg xmlns="http://www.w3.org/2000/svg" class="icon-sprite" aria-hidden="true">' +
+  '<symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m13 5 7 7-7 7"/></symbol>' +
+  '<symbol id="i-enter" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="m10 17 5-5-5-5"/><path d="M15 12H3"/></symbol>' +
+  '<symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="m22 7-10 6L2 7"/></symbol>' +
+  '</svg>';
+const brandMark = '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" class="brand-bg"/>' +
+  '<path class="brand-frame" d="M9 13v-2.5A1.5 1.5 0 0 1 10.5 9H13M19 9h2.5a1.5 1.5 0 0 1 1.5 1.5V13M23 19v2.5a1.5 1.5 0 0 1-1.5 1.5H19M13 23h-2.5A1.5 1.5 0 0 1 9 21.5V19"/>' +
+  '<path class="brand-play" d="M14 12.8v6.4a.8.8 0 0 0 1.2.7l5.2-3.2a.8.8 0 0 0 0-1.4l-5.2-3.2a.8.8 0 0 0-1.2.7z"/></svg>';
+const brand = '<a class="brand" href="/" aria-label="Aynı Kare ana sayfa">' + brandMark + '<span>Aynı Kare</span></a>';
+
+const header = '<header class="site-header" id="site-header"><div class="shell header-inner">' + brand +
+  '<nav class="site-nav" aria-label="Ana gezinme"><a href="/#nasil">Nasıl çalışır</a><a href="/#kesfet">Açık odalar</a><a href="/rehber">Rehber</a></nav>' +
+  '<a class="btn btn-secondary btn-sm" href="/#katil">' + icon('enter') + 'Davetle katıl</a></div></header>';
+
+const footer = '<footer class="site-footer"><div class="shell footer-grid">' +
+  '<div class="footer-brand">' + brand.replace(' aria-label="Aynı Kare ana sayfa"', '') + '<p>Arkadaşlarınla, nerede olursanız olun, aynı anda izleyin.</p></div>' +
+  '<nav aria-label="Yöntemler"><h2>Yöntemler</h2><a href="/youtube-birlikte-izle">YouTube</a><a href="/ekran-paylasimi">Ekran paylaşımı</a>' +
+  '<a href="/video-linki-birlikte-izle">Özel bağlantı</a><a href="/film-dizi-birlikte-izle">Film ve dizi</a></nav>' +
+  '<nav aria-label="Yardım"><h2>Yardım</h2><a href="/rehber">Rehber</a><a href="/rehber/birlikte-izlerken-video-kayiyor">Eşitleme sorunları</a>' +
+  '<a href="/rehber/ekran-paylasiminda-ses-gelmiyor">Ekran sesi</a><a href="/iletisim">İletişim</a></nav>' +
+  '<nav aria-label="Yardım ve ilkeler"><h2>Yasal</h2><a href="/gizlilik">Gizlilik</a><a href="/kosullar">Kullanım koşulları</a><a href="/iade">İade</a></nav>' +
+  '</div><div class="shell footer-bottom"><p>© Aynı Kare</p><p>Tarayıcında çalışır · Kurulum gerekmez</p></div></footer>';
+
+function documentShell({ title, description, path, body, index = true }) {
+  const fullTitle = title + ' — Aynı Kare';
+  return '<!doctype html><html lang="tr"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">' +
+    '<meta name="theme-color" content="#09090b"><meta name="color-scheme" content="dark">' +
+    '<title>' + escape(fullTitle) + '</title><meta name="description" content="' + escape(description) + '">' +
+    (index ? '' : '<meta name="robots" content="noindex">') +
+    (path && publicOrigin ? '<link rel="canonical" href="' + escape(new URL(path, publicOrigin).href) + '">' : '') +
+    '<meta property="og:type" content="website"><meta property="og:site_name" content="Aynı Kare"><meta property="og:locale" content="tr_TR">' +
+    '<meta property="og:title" content="' + escape(fullTitle) + '"><meta property="og:description" content="' + escape(description) + '">' +
+    '<meta property="og:image" content="/og-image.png"><meta name="twitter:card" content="summary_large_image">' +
+    '<link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png">' +
+    '<link rel="stylesheet" href="/style.css"><link rel="manifest" href="/manifest.webmanifest"></head><body>' +
+    sprite + '<a class="skip-link" href="#main">İçeriğe geç</a>' + header + '<div id="main">' + body + '</div>' + footer + '</body></html>';
+}
+
+let publicOrigin;
+
 const pageLinks = (entries) => '<ul class="info-list">' + Object.entries(entries)
-  .map(([path, [title]]) => '<li><a href="' + escape(path) + '">' + escape(title) + '</a></li>').join('') + '</ul>';
-const section = (title, body) => '<section class="info-section"><h2>' + escape(title) + '</h2><p>' + escape(body) + '</p></section>';
+  .map(([path, [title]]) => '<li><a href="' + escape(path) + '"><span>' + escape(title) + '</span>' + icon('arrow-right') + '</a></li>').join('') + '</ul>';
+const group = (title, entries) => '<section class="info-group"><h2>' + escape(title) + '</h2>' + pageLinks(entries) + '</section>';
+
+function crumbs(path) {
+  const trail = [['/', 'Ana sayfa']];
+  if (path.startsWith('/rehber/')) trail.push(['/rehber', 'Rehber']);
+  else if (modes[path] || uses[path]) trail.push(['/rehber', 'Rehber']);
+  return '<ol class="breadcrumbs" aria-label="Sayfa konumu">' +
+    trail.map(([href, label]) => '<li><a href="' + href + '">' + escape(label) + '</a></li>').join('') +
+    '<li aria-current="page">' + escape(pages[path][0]) + '</li></ol>';
+}
 
 function page(path) {
   const [title, description, mode, sections = []] = pages[path];
-  const button = mode ? '<a class="button primary" href="/?mod=' + mode + '#olustur">Bu yöntemle oda aç →</a>' : '';
+  const button = mode ? '<a class="btn btn-primary btn-lg" href="/?mod=' + mode + '#olustur">Bu yöntemle oda aç' + icon('arrow-right') + '</a>' : '';
   let related = '';
   if (path === '/rehber') {
-    related = '<h2 class="info-section">Yöntemler</h2>' + pageLinks(modes) +
-      '<h2 class="info-section">Sorun giderme</h2>' + pageLinks(guides) +
-      '<h2 class="info-section">Birlikte izleme fikirleri</h2>' + pageLinks(uses);
-  } else if (mode) {
-    related = '<h2 class="info-section">Diğer izleme yöntemleri</h2>' +
-      pageLinks(Object.fromEntries(Object.entries(modes).filter(([url]) => url !== path)));
+    related = group('İzleme yöntemleri', modes) + group('Sorun giderme', guides) + group('Birlikte izleme fikirleri', uses);
+  } else if (modes[path]) {
+    related = group('Diğer izleme yöntemleri', Object.fromEntries(Object.entries(modes).filter(([url]) => url !== path)));
+  } else if (guides[path]) {
+    related = group('Diğer rehberler', Object.fromEntries(Object.entries(guides).filter(([url]) => url !== path)));
+  } else if (uses[path]) {
+    related = group('İzleme yöntemleri', modes);
   } else if (path === '/iletisim') {
     const email = process.env.SUPPORT_EMAIL;
-    related = /^[^\s@<>"']+@[a-z\d.-]+\.[a-z]{2,}$/i.test(email ?? '')
-      ? '<a class="button secondary" href="mailto:' + escape(email) + '">Destek ekibine yaz</a>'
-      : '<p>Bu kurulumda destek e-posta adresi tanımlı değil.</p>';
+    related = '<section class="info-contact">' + (/^[^\s@<>"']+@[a-z\d.-]+\.[a-z]{2,}$/i.test(email ?? '')
+      ? '<a class="btn btn-primary" href="mailto:' + escape(email) + '">' + icon('mail') + 'Destek ekibine yaz</a><p>' + escape(email) + '</p>'
+      : '<p>Bu kurulumda destek e-posta adresi tanımlı değil.</p>') + '</section>' + group('Sorun giderme', guides);
   }
 
-  return '<!doctype html><html lang="tr"><head><meta charset="utf-8">' +
-    '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-    '<title>' + escape(title) + ' — Aynı Kare</title><meta name="description" content="' + escape(description) + '">' +
-    '<link rel="stylesheet" href="/style.css"><link rel="manifest" href="/manifest.webmanifest"></head><body>' +
-    '<header class="top shell"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Aynı Kare</a>' +
-    '<nav class="nav-links"><a class="small-link" href="/rehber">Rehber</a><a class="small-link" href="/#katil">Davetle katıl ↗</a></nav></header>' +
-    '<main class="shell info"><h1>' + escape(title) + '</h1><p>' + escape(description) + '</p>' + button +
-    sections.map(([heading, body]) => section(heading, body)).join('') + related + '</main>' +
-    '<footer class="shell footer"><a href="/">Aynı Kare</a><nav class="nav-links"><a href="/rehber">Rehber</a>' +
-    '<a href="/iletisim">İletişim</a><a href="/gizlilik">Gizlilik</a><a href="/kosullar">Kullanım koşulları</a><a href="/iade">İade</a>' +
-    '</nav></footer></body></html>';
+  const steps = sections.length
+    ? '<ol class="info-steps' + (mode ? '' : ' plain') + '">' + sections.map(([heading, body]) =>
+      '<li><h2>' + escape(heading) + '</h2><p>' + escape(body) + '</p></li>').join('') + '</ol>'
+    : '';
+  const body = '<main><section class="info-hero"><div class="hero-glow" aria-hidden="true"></div><div class="shell">' + crumbs(path) +
+    '<h1>' + escape(title) + '</h1><p class="lead">' + escape(description) + '</p>' + button + '</div></section>' +
+    '<div class="shell info-body">' + steps + related + '</div></main>';
+  return documentShell({ title, description, path, body });
+}
+
+export function notFoundPage() {
+  const body = '<main class="shell not-found"><p class="code">404</p><h1>Bu sayfa bulunamadı</h1>' +
+    '<p>Aradığın sayfa taşınmış ya da hiç var olmamış olabilir. Bir oda bağlantısı açmaya çalışıyorsan bağlantının tamamını kopyaladığından emin ol.</p>' +
+    '<div><a class="btn btn-primary" href="/">Ana sayfaya dön' + icon('arrow-right') + '</a><a class="btn btn-secondary" href="/rehber">Rehbere git</a></div></main>';
+  return documentShell({ title: 'Sayfa bulunamadı', description: 'Aradığın sayfa bulunamadı.', body, index: false });
 }
 
 export function mountInfo(app) {
-  for (const path of Object.keys(pages)) app.get(path, (_req, res) => res.send(page(path)));
+  publicOrigin = process.env.PUBLIC_ORIGIN;
+  const rendered = new Map(Object.keys(pages).map((path) => [path, page(path)]));
+  for (const [path, html] of rendered) app.get(path, (_req, res) => res.send(html));
   app.get('/sitemap.xml', (req, res) => {
     const origin = process.env.PUBLIC_ORIGIN ?? req.protocol + '://' + req.get('host');
     const urls = ['/', ...Object.keys(pages)].map((path) => '<url><loc>' + escape(new URL(path, origin).href) + '</loc></url>');
     res.type('application/xml').send('<?xml version="1.0" encoding="UTF-8"?>' +
       '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls.join('') + '</urlset>');
+  });
+  app.get('/robots.txt', (req, res) => {
+    const origin = process.env.PUBLIC_ORIGIN ?? req.protocol + '://' + req.get('host');
+    res.type('text/plain').send('User-agent: *\nDisallow: /oda/\nDisallow: /api/\nAllow: /\n\nSitemap: ' + new URL('/sitemap.xml', origin).href + '\n');
   });
 }

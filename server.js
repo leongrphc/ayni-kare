@@ -5,11 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Server } from 'socket.io';
 import { mountCatalog } from './catalog.js';
-import { mountInfo } from './info.js';
+import { mountInfo, notFoundPage } from './info.js';
 import { openRoomStore } from './room-store.js';
 
 const app = express();
 const server = createServer(app);
+const trustProxy = ['1', 'true', 'yes'].includes(String(process.env.TRUST_PROXY ?? '').toLowerCase());
+if (trustProxy) app.set('trust proxy', 1);
 const io = new Server(server, { maxHttpBufferSize: 16_384 });
 const roomStore = openRoomStore();
 const idleMinutes = Number(process.env.ROOM_IDLE_MINUTES ?? 1440);
@@ -42,7 +44,7 @@ const view = (room) => ({
   screen: room.screen,
   screenAudio: room.screenAudio,
   guests: [...room.guests].map(([id, { name, mic, camera, member }]) => ({
-    id, name, mic, camera, chatMuted: room.muted.has(member),
+    id, key: publicKey(member), name, mic, camera, chatMuted: room.muted.has(member),
   })),
   playback: room.playback,
   queue: room.queue.map(({ id, title, provider, by }) => ({ id, title, provider, by })),
@@ -56,8 +58,64 @@ const discover = () => [...rooms.values()]
 const broadcast = (room) => io.to(room.code).emit('room', view(room));
 const updateDiscovery = (room) => { if (room.access === 'public') io.to('lobby').emit('public-rooms', discover()); };
 const canControl = (room, socket) => room && (room.host === socket.id || room.sharedControls);
+const publicKey = (member) => member ? createHash('sha256').update('public:' + member).digest('base64url').slice(0, 12) : null;
+
+// Small fixed-window limiter keyed by client address.
+function createLimiter(limit, windowMs) {
+  const hits = new Map();
+  const sweep = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of hits) if (entry.reset <= now) hits.delete(key);
+  }, windowMs);
+  sweep.unref();
+  return {
+    blocked(key) {
+      const entry = hits.get(key);
+      return Boolean(entry && entry.reset > Date.now() && entry.count >= limit);
+    },
+    hit(key) {
+      const now = Date.now();
+      const entry = hits.get(key);
+      if (!entry || entry.reset <= now) hits.set(key, { count: 1, reset: now + windowMs });
+      else entry.count += 1;
+    },
+  };
+}
+const roomCreation = createLimiter(Number(process.env.ROOM_CREATE_LIMIT ?? 30), 10 * 60_000);
+const passwordFailures = createLimiter(10, 10 * 60_000);
+const clientAddress = (socket) => {
+  const forwarded = trustProxy ? socket.handshake.headers['x-forwarded-for'] : null;
+  return (typeof forwarded === 'string' && forwarded.split(',')[0].trim()) || socket.handshake.address || 'unknown';
+};
+
+const contentSecurityPolicy = [
+  "default-src 'self'",
+  "script-src 'self' https://www.youtube.com https://s.ytimg.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' blob: data: mediastream: https: http:",
+  "connect-src 'self' https: http: ws: wss:",
+  'frame-src https://www.youtube.com https://www.youtube-nocookie.com',
+  "worker-src 'self' blob:",
+  "font-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self'",
+].join('; ');
 
 app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.set({
+    'Content-Security-Policy': contentSecurityPolicy,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Permissions-Policy': 'camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()',
+  });
+  next();
+});
 app.get('/healthz', (_req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
@@ -68,8 +126,17 @@ app.get('/healthz', (_req, res) => {
 mountCatalog(app);
 mountInfo(app);
 app.get('/vendor/hls.js', (_req, res) => res.sendFile(fileURLToPath(new URL('./node_modules/hls.js/dist/hls.min.js', import.meta.url))));
-app.use(express.static(fileURLToPath(new URL('./public', import.meta.url))));
+app.use(express.static(fileURLToPath(new URL('./public', import.meta.url)), {
+  setHeaders(res, path) {
+    if (/\.(?:png|svg|mp4|webmanifest)$/.test(path)) res.set('Cache-Control', 'public, max-age=86400');
+  },
+}));
 app.get('/oda/:code', (_req, res) => res.set('X-Robots-Tag', 'noindex').sendFile(fileURLToPath(new URL('./public/index.html', import.meta.url))));
+const notFound = notFoundPage();
+app.use((req, res) => {
+  if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Bulunamadı.' });
+  res.status(404).type('html').send(notFound);
+});
 
 async function passwordRecord(password) {
   const salt = randomBytes(16).toString('hex');
@@ -253,6 +320,9 @@ io.on('connection', (socket) => {
     const mode = demo ? 'link' : modes.has(data?.mode) ? data.mode : 'youtube';
     const password = access === 'invite' ? clean(data?.password, 32) : '';
     if (socket.data.creating) return callback({ error: 'Oda oluşturuluyor.' });
+    const address = clientAddress(socket);
+    if (roomCreation.blocked(address)) return callback({ error: 'Kısa sürede çok fazla oda açıldı. Birkaç dakika sonra tekrar dene.' });
+    roomCreation.hit(address);
     let locked;
     socket.data.creating = true;
     try { locked = password ? await passwordRecord(password) : null; }
@@ -285,11 +355,14 @@ io.on('connection', (socket) => {
     const password = clean(data?.password, 32);
     if (room.password && !room.guests.has(socket.id)) {
       if (!password) return callback({ error: 'Bu oda için parola gerekli.', locked: true });
+      const attempt = clientAddress(socket) + '/' + room.code;
+      if (passwordFailures.blocked(attempt)) return callback({ error: 'Çok fazla hatalı parola denemesi. Birkaç dakika sonra tekrar dene.', locked: true });
       if (socket.data.checkingPassword) return callback({ error: 'Parola doğrulanıyor.' });
       socket.data.checkingPassword = true;
       try {
         const actual = await derive(password, room.password.salt, 32);
         if (!timingSafeEqual(actual, Buffer.from(room.password.hash, 'hex'))) {
+          passwordFailures.hit(attempt);
           return callback({ error: 'Oda parolası yanlış.', locked: true });
         }
       } catch { return callback({ error: 'Parola kontrol edilemedi. Tekrar dene.' }); }
@@ -484,7 +557,7 @@ io.on('connection', (socket) => {
     if (room.muted.has(guest.member)) return callback({ error: 'Oda sahibi mesaj ve video önerilerini senin için duraklattı.' });
     if (now - (socket.data.lastMessage ?? 0) < 350) return callback({ error: 'Biraz bekle ve mesajı tekrar gönder.' });
     socket.data.lastMessage = now;
-    room.messages.push({ id: randomUUID(), name: guest.name, text: message, at: now });
+    room.messages.push({ id: randomUUID(), key: publicKey(guest.member), name: guest.name, text: message, at: now });
     if (room.messages.length > 80) room.messages.shift();
     saveRoom(room);
     broadcast(room);
@@ -539,7 +612,7 @@ io.on('connection', (socket) => {
     const guest = room?.guests.get(socket.id);
     if (!guest || room.muted.has(guest.member) || !reactions.has(emoji) || now - (socket.data.reactedAt ?? 0) < 450) return;
     socket.data.reactedAt = now;
-    io.to(room.code).emit('reaction', emoji);
+    io.to(room.code).emit('reaction', { emoji, name: guest.name, key: publicKey(guest.member) });
   });
 
   socket.on('leave-room', (_data, callback) => {
@@ -561,9 +634,22 @@ checkpoint.unref();
 const port = Number(process.env.PORT ?? 3000);
 server.listen(port, '0.0.0.0', () => console.log('Aynı Kare → http://localhost:' + server.address().port));
 
-function shutdown() {
+let stopping = false;
+function shutdown(signal) {
+  if (stopping) return;
+  stopping = true;
+  console.log('Aynı Kare kapanıyor (' + signal + ')…');
   clearInterval(checkpoint);
-  io.close(() => roomStore.close());
+  for (const room of rooms.values()) {
+    if (!room.guests.size) continue;
+    try { saveRoom(room); } catch { /* Keep closing even if one room cannot be saved. */ }
+  }
+  const force = setTimeout(() => process.exit(0), 5000);
+  force.unref();
+  io.close(() => {
+    try { roomStore.close(); } catch { /* Already closed. */ }
+    process.exit(0);
+  });
 }
 process.once('SIGINT', shutdown);
 process.once('SIGTERM', shutdown);

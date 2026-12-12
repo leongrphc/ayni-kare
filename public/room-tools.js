@@ -22,13 +22,14 @@ window.createRoomTools = function createRoomTools(socket, request) {
   const host = () => room?.host === socket.id;
   const selected = () => room?.guests.find(({ id }) => id === selectedGuest);
 
-  function button(label, action, accessibleName, disabled = false) {
+  function iconButton(iconName, action, accessibleName, disabled = false) {
     const control = document.createElement('button');
     control.type = 'button';
-    control.className = 'button secondary';
+    control.className = 'ctl';
     control.dataset.action = action;
-    control.textContent = label;
-    if (accessibleName) control.setAttribute('aria-label', accessibleName);
+    control.setAttribute('aria-label', accessibleName);
+    control.title = accessibleName;
+    control.append(window.ui.icon(iconName));
     control.disabled = disabled;
     return control;
   }
@@ -58,10 +59,10 @@ window.createRoomTools = function createRoomTools(socket, request) {
         const controls = document.createElement('div');
         controls.className = 'queue-actions';
         controls.append(
-          button('Oynatıcıya al', 'load', title + ' videosunu oynatıcıya al', room.mode === 'screen'),
-          button('↑', 'up', title + ' videosunu yukarı taşı', index === 0),
-          button('↓', 'down', title + ' videosunu aşağı taşı', index === room.queue.length - 1),
-          button('Kaldır', 'remove', title + ' videosunu sıradan kaldır'),
+          iconButton('play', 'load', title + ' videosunu oynatıcıya al', room.mode === 'screen'),
+          iconButton('up', 'up', title + ' videosunu yukarı taşı', index === 0),
+          iconButton('down', 'down', title + ' videosunu aşağı taşı', index === room.queue.length - 1),
+          iconButton('trash', 'remove', title + ' videosunu sıradan kaldır'),
         );
         row.append(controls);
       }
@@ -82,13 +83,33 @@ window.createRoomTools = function createRoomTools(socket, request) {
     const focusedGuest = guestsList.contains(document.activeElement) ? document.activeElement.dataset.id : null;
     guestsList.replaceChildren(...room.guests.map((guest) => {
       const row = document.createElement('li');
+      row.className = 'guest';
+      const info = document.createElement('div');
+      info.className = 'guest-info';
       const name = document.createElement('span');
-      name.textContent = guest.name + (guest.id === room.host ? ' · Oda sahibi' : '') +
-        (guest.mic ? ' · Mikrofon açık' : '') + (guest.camera ? ' · Kamera açık' : '') +
-        (guest.chatMuted ? ' · Yazılı etkileşim kapalı' : '');
-      row.append(name);
+      name.className = 'guest-name';
+      const label = document.createElement('span');
+      label.textContent = guest.name + (guest.id === socket.id ? ' (sen)' : '');
+      name.append(label);
+      if (guest.id === room.host) name.append(window.ui.icon('crown'));
+      const details = [guest.id === room.host ? 'Oda sahibi' : 'Katılımcı'];
+      if (guest.chatMuted) details.push('Yazılı etkileşim kapalı');
+      const sub = document.createElement('span');
+      sub.className = 'guest-sub';
+      sub.textContent = details.join(' · ');
+      info.append(name, sub);
+      const status = document.createElement('span');
+      status.className = 'guest-status';
+      const mic = window.ui.icon(guest.mic ? 'mic' : 'mic-off', 'icon' + (guest.mic ? ' on' : ''));
+      const camera = window.ui.icon(guest.camera ? 'camera' : 'camera-off', 'icon' + (guest.camera ? ' on' : ''));
+      status.append(mic, camera);
+      const state = document.createElement('span');
+      state.className = 'sr-only';
+      state.textContent = (guest.mic ? 'Mikrofon açık' : 'Mikrofon kapalı') + ', ' + (guest.camera ? 'kamera açık' : 'kamera kapalı');
+      status.append(state);
+      row.append(window.ui.avatar(guest.name, guest.key ?? guest.id), info, status);
       if (host() && guest.id !== socket.id) {
-        const manage = button('Yönet', 'manage', guest.name + ' kişisini yönet');
+        const manage = iconButton('more', 'manage', guest.name + ' kişisini yönet');
         manage.dataset.id = guest.id;
         row.append(manage);
       }
@@ -107,6 +128,7 @@ window.createRoomTools = function createRoomTools(socket, request) {
       return;
     }
     $('guest-dialog-name').textContent = guest.name;
+    window.ui.paintAvatar($('guest-dialog-avatar'), guest.name, guest.key ?? guest.id);
     const mute = $('guest-mute');
     mute.textContent = guest.chatMuted ? 'Yazılı etkileşimi geri aç' : 'Yazılı etkileşimi duraklat';
     mute.dataset.action = guest.chatMuted ? 'restore-chat' : 'mute-chat';

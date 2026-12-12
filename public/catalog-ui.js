@@ -56,7 +56,7 @@ window.createRoomCatalog = function createRoomCatalog(loadVideo, queueVideo) {
   function action(label, work) {
     const control = document.createElement('button');
     control.type = 'button';
-    control.className = 'button secondary';
+    control.className = 'btn btn-secondary btn-xs';
     control.textContent = label;
     control.addEventListener('click', () => work(control));
     return control;
@@ -76,6 +76,7 @@ window.createRoomCatalog = function createRoomCatalog(loadVideo, queueVideo) {
       title.textContent = record.title;
       detail.textContent = record.detail;
       const description = document.createElement('div');
+      description.className = 'catalog-text';
       description.append(title, detail);
       if (record.thumbnail) {
         const image = document.createElement('img');

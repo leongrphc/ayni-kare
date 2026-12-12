@@ -9,13 +9,18 @@ const chatForm = $('chat-form');
 const player = $('player');
 const seek = $('seek');
 const resume = $('resume');
+const resumeOverlay = $('resume-overlay');
 const resync = $('resync');
 const toggle = $('toggle');
 const notice = $('room-notice');
 const modeBar = $('room-modes');
 const controlPolicy = $('control-policy');
 const nextVideo = $('next-video');
+const volume = $('volume');
+const playerShell = $('player-shell');
 const methodNames = { youtube: 'YouTube', screen: 'Ekran paylaşımı', link: 'Özel bağlantı', film: 'Film ve dizi' };
+const methodIcons = { youtube: 'youtube', screen: 'screen', link: 'link', film: 'film' };
+const lobbyTitle = document.title;
 const roomMedia = window.createRoomMedia(socket, request);
 const updateCatalog = window.createRoomCatalog((video) => request('source', video), (video) => request('queue-add', video));
 const roomTools = window.createRoomTools(socket, request);
@@ -35,6 +40,11 @@ let peerConfiguration;
 let restoring = false;
 let joining = false;
 let captureStopped = false;
+let lastVolume = 1;
+let unread = 0;
+let knownGuests = null;
+let knownHost;
+const leaveTimers = new Map();
 const chatLog = $('messages');
 const chatJump = $('chat-jump');
 const timeFormat = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' });
@@ -48,6 +58,14 @@ function writeSession(key, value) {
     if (value) sessionStorage.setItem(key, value);
     else sessionStorage.removeItem(key);
   } catch { /* The connected tab can still use the room. */ }
+}
+const nameKey = 'ayni-kare:name';
+function readName() {
+  try { return localStorage.getItem(nameKey) ?? readSession('nickname') ?? ''; } catch { return readSession('nickname') ?? ''; }
+}
+function writeName(value) {
+  writeSession('nickname', value);
+  try { localStorage.setItem(nameKey, value); } catch { /* Session storage still keeps the name. */ }
 }
 const resumeKey = (code) => 'ayni-kare:room:' + code;
 
@@ -63,6 +81,7 @@ function inviteData(value) {
 }
 const host = () => room?.host === socket.id;
 const canControl = () => host() || Boolean(room?.sharedControls);
+const self = () => room?.guests.find(({ id }) => id === socket.id);
 const step = () => {
   if (!room?.playback) return 0;
   const { playing, position, updated } = room.playback;
@@ -87,8 +106,20 @@ function showError(form, message = '') {
   form.querySelector('.error').textContent = message;
 }
 
-function request(event, value) {
-  if (!socket.connected) return Promise.resolve({ error: 'Bağlantı bekleniyor. Birazdan tekrar dene.' });
+function waitForConnection(timeout = 5000) {
+  if (socket.connected) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const onConnect = () => { clearTimeout(timer); resolve(true); };
+    const timer = setTimeout(() => { socket.off('connect', onConnect); resolve(false); }, timeout);
+    socket.once('connect', onConnect);
+  });
+}
+
+async function request(event, value) {
+  // Lobby actions may run before the first connection; give it a moment instead of failing.
+  if (!socket.connected && (membership || !(await waitForConnection()))) {
+    return { error: 'Bağlantı bekleniyor. Birazdan tekrar dene.' };
+  }
   return new Promise((resolve) => {
     socket.timeout(5000).emit(event, value, (error, result) => {
       resolve(error || !result ? { error: 'Sunucu yanıt vermedi. Tekrar dene.' } : result);
@@ -103,7 +134,7 @@ function useForm(form, event, buildValue, success) {
     if (entry && (joining || restoring)) return;
     if (form.dataset.sending) return;
     if (entry) joining = true;
-    const control = form.querySelector('button');
+    const control = form.querySelector('button[type="submit"]') ?? form.querySelector('button');
     form.dataset.sending = 'true';
     control.disabled = true;
     const value = buildValue(Object.fromEntries(new FormData(form)));
@@ -112,13 +143,13 @@ function useForm(form, event, buildValue, success) {
     delete form.dataset.sending;
     control.disabled = form === chatForm && form.elements.message.disabled;
     showError(form, result.error);
-    if (result.locked) form.elements.password?.focus();
+    if (result.locked) {
+      const field = form.querySelector('[data-password-field]');
+      if (field) field.hidden = false;
+      form.elements.password?.focus();
+    }
     if (!result.error) success(result, value);
   });
-}
-
-function renderList(container, items) {
-  container.replaceChildren(...items);
 }
 
 function item(value) {
@@ -127,14 +158,72 @@ function item(value) {
   return li;
 }
 
+/* ---------- Lobby tabs ---------- */
+
+const tabs = { create: [$('tab-create'), createForm], join: [$('tab-join'), joinForm] };
+function selectTab(name, focus = false) {
+  for (const [key, [tab, panel]] of Object.entries(tabs)) {
+    const selected = key === name;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    panel.hidden = !selected;
+  }
+  if (focus) {
+    const form = tabs[name][1];
+    const field = [...form.querySelectorAll('input:not([type="radio"]):not([readonly])')].find((input) => !input.closest('[hidden]') && !input.value) ??
+      form.querySelector('input:not([type="radio"])');
+    field?.focus({ preventScroll: true });
+  }
+}
+for (const [name, [tab]] of Object.entries(tabs)) {
+  tab.addEventListener('click', () => selectTab(name, true));
+  tab.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next = name === 'create' ? 'join' : 'create';
+    selectTab(next);
+    tabs[next][0].focus();
+  });
+}
+function openEntry(name) {
+  if (membership) return;
+  selectTab(name);
+  $('entry').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+  setTimeout(() => selectTab(name, true), 250);
+}
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('a[href]');
+  if (!link || membership) return;
+  const url = new URL(link.href, location.href);
+  if (url.pathname !== location.pathname || !['#olustur', '#katil'].includes(url.hash)) return;
+  event.preventDefault();
+  if (link.dataset.access) {
+    createForm.elements.access.value = link.dataset.access;
+    updateAccess();
+  }
+  openEntry(url.hash === '#katil' ? 'join' : 'create');
+});
+
+/* ---------- Chat ---------- */
+
 function chatNearBottom() {
   return chatLog.scrollHeight - chatLog.clientHeight - chatLog.scrollTop < 30;
+}
+
+function chatInView() {
+  const box = chatLog.getBoundingClientRect();
+  return box.bottom > 0 && box.top < innerHeight;
+}
+
+function updateTitle() {
+  document.title = membership && room ? (unread ? '(' + unread + ') ' : '') + room.title + ' — Aynı Kare' : lobbyTitle;
 }
 
 function updateChat(next) {
   const roomChanged = chatRoom !== next.code;
   chatRoom = next.code;
   const messages = next.messages;
+  const ownKey = next.guests.find(({ id }) => id === socket.id)?.key;
   const atBottom = roomChanged || chatNearBottom();
   const keys = messages.map(({ id, at, name, text }, index) => id ?? JSON.stringify([at, name, text, index]));
   const existing = [...chatLog.children];
@@ -144,10 +233,17 @@ function updateChat(next) {
     const keep = new Set(keys.slice(0, offset + 1));
     for (const message of existing) if (!keep.has(message.dataset.id)) message.remove();
   }
+  let incoming = 0;
   for (let index = offset + 1; index < messages.length; index += 1) {
-    const { name, text, at } = messages[index];
+    const { name, text, at, key } = messages[index];
+    const previous = messages[index - 1];
+    const own = Boolean(key && key === ownKey);
+    const grouped = Boolean(previous && previous.name === name && previous.key === key && at - previous.at < 300_000);
     const message = item('');
+    message.className = 'message' + (grouped ? ' grouped' : '') + (own ? ' own' : '');
     message.dataset.id = keys[index];
+    const head = document.createElement('div');
+    head.className = 'message-head';
     const author = document.createElement('strong');
     const time = document.createElement('time');
     const body = document.createElement('p');
@@ -157,15 +253,25 @@ function updateChat(next) {
       time.textContent = timeFormat.format(at);
     }
     body.textContent = text;
-    message.append(author, time, body);
+    head.append(author, time);
+    message.append(window.ui.avatar(name, key ?? name), head, body);
     chatLog.append(message);
+    if (!own && offset !== -1) incoming += 1;
   }
+  chatLog.firstElementChild?.classList.remove('grouped');
   $('chat-empty').hidden = messages.length > 0;
   chatLog.hidden = messages.length === 0;
   if (atBottom || !messages.length) {
     chatLog.scrollTop = chatLog.scrollHeight;
     chatJump.hidden = true;
   } else if (offset + 1 < messages.length) chatJump.hidden = false;
+  if (incoming) {
+    if (document.hidden) {
+      unread += incoming;
+      updateTitle();
+    }
+    if (!chatInView()) $('chat-dot').hidden = false;
+  }
 }
 
 chatJump.addEventListener('click', () => {
@@ -174,6 +280,87 @@ chatJump.addEventListener('click', () => {
   chatJump.hidden = true;
 });
 chatLog.addEventListener('scroll', () => { if (chatNearBottom()) chatJump.hidden = true; });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && unread) {
+    unread = 0;
+    updateTitle();
+  }
+});
+const header = $('site-header');
+addEventListener('scroll', () => {
+  header.classList.toggle('scrolled', scrollY > 8);
+  if (!$('chat-dot').hidden && chatInView()) $('chat-dot').hidden = true;
+}, { passive: true });
+
+/* ---------- Room rendering ---------- */
+
+function badge(text, iconName, className = 'badge') {
+  const element = document.createElement('span');
+  element.className = className;
+  if (iconName) element.append(window.ui.icon(iconName));
+  element.append(text);
+  return element;
+}
+
+function renderDetails() {
+  const details = $('room-details');
+  const key = [room.access, room.locked, room.code, room.admissionPaused].join('|');
+  if (details.dataset.key === key) return;
+  details.dataset.key = key;
+  const access = room.access === 'public' ? ['Açık oda', 'globe'] : room.locked ? ['Parolalı oda', 'lock'] : ['Davetli oda', 'lock'];
+  const code = document.createElement('button');
+  code.type = 'button';
+  code.className = 'badge badge-code';
+  code.title = 'Oda kodunu kopyala';
+  code.setAttribute('aria-label', 'Oda kodu ' + room.code + ', kopyala');
+  code.textContent = room.code;
+  const parts = [badge(...access), code];
+  if (room.admissionPaused) parts.push(badge('Katılım duraklatıldı', 'alert', 'badge badge-warning'));
+  details.replaceChildren(...parts);
+}
+
+$('room-details').addEventListener('click', async (event) => {
+  if (!event.target.closest('.badge-code') || !room) return;
+  try {
+    await navigator.clipboard.writeText(room.code);
+    window.ui.toast('Oda kodu kopyalandı.', 'success');
+  } catch {
+    window.ui.toast('Oda kodu: ' + room.code);
+  }
+});
+
+function trackGuests(next) {
+  const current = new Map(next.guests.map((guest) => [guest.key ?? guest.id, guest.name]));
+  const ownKey = next.guests.find(({ id }) => id === socket.id)?.key ?? socket.id;
+  if (!knownGuests) {
+    knownGuests = current;
+    knownHost = next.host;
+    return;
+  }
+  for (const [key, name] of current) {
+    if (leaveTimers.has(key)) {
+      clearTimeout(leaveTimers.get(key));
+      leaveTimers.delete(key);
+    } else if (!knownGuests.has(key) && key !== ownKey) window.ui.toast(name + ' odaya katıldı.', 'success');
+  }
+  for (const [key, name] of knownGuests) {
+    if (current.has(key) || key === ownKey || leaveTimers.has(key)) continue;
+    leaveTimers.set(key, setTimeout(() => {
+      leaveTimers.delete(key);
+      if (membership) window.ui.toast(name + ' odadan ayrıldı.');
+    }, 6000));
+  }
+  if (next.host && next.host !== knownHost && next.host === socket.id) window.ui.toast('Artık oda sahibi sensin.', 'success');
+  knownGuests = current;
+  if (next.host) knownHost = next.host;
+}
+
+function resetGuestTracking() {
+  knownGuests = null;
+  knownHost = undefined;
+  for (const timer of leaveTimers.values()) clearTimeout(timer);
+  leaveTimers.clear();
+}
 
 function renderRoom(next, force = false) {
   const previous = room?.playback;
@@ -182,22 +369,26 @@ function renderRoom(next, force = false) {
   const transit = clockSample ? Math.max(0, Math.min(1000, received + clockSample.offset - room.now)) : 0;
   receivedAt = received - transit;
   $('room-title').textContent = room.title;
-  $('room-role').textContent = host() ? 'Oda sahibi' : 'Katılımcı';
-  $('room-details').textContent = (room.access === 'public' ? 'Açık oda' : room.locked ? 'Parolalı oda' : 'Davetli oda') +
-    ' · ' + room.code + (room.admissionPaused ? ' · Katılım duraklatıldı' : '');
+  const role = $('room-role');
+  role.textContent = host() ? 'Oda sahibi' : 'Katılımcı';
+  role.className = host() ? 'badge badge-accent' : 'badge';
+  renderDetails();
   $('guest-count').textContent = room.guests.length + ' kişi';
+  updateTitle();
+  trackGuests(room);
   roomTools.update(room);
   updateChat(room);
   setRoomConnection(room.host ? '' : 'Oda sahibinin yeniden bağlanması bekleniyor.');
   const screenMode = room.mode === 'screen';
   sourceForm.hidden = !canControl() || screenMode;
   controlPolicy.hidden = !host();
-  controlPolicy.textContent = room.sharedControls ? 'Kumanda herkeste' : 'Kumanda oda sahibinde';
+  controlPolicy.querySelector('span').textContent = room.sharedControls ? 'Kumanda herkeste' : 'Kumanda oda sahibinde';
   controlPolicy.setAttribute('aria-pressed', String(room.sharedControls));
   $('source-types').textContent = room.mode === 'youtube' ? 'YouTube bağlantısı' : 'MP4, WebM veya M3U8';
   for (const button of modeBar.querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(button.dataset.mode === room.mode));
     button.disabled = !host();
+    button.title = host() ? '' : 'İzleme yöntemini oda sahibi değiştirir';
   }
   player.hidden = screenMode;
   $('screen-player').hidden = !screenMode;
@@ -206,7 +397,9 @@ function renderRoom(next, force = false) {
   playingTitle.textContent = room.playback?.title ?? '';
   playingTitle.hidden = screenMode || !playingTitle.textContent;
   roomMedia.update(room, peerConfiguration);
-  updateCatalog(room.mode, canControl(), !room.guests.find(({ id }) => id === socket.id)?.chatMuted);
+  updateCatalog(room.mode, canControl(), !self()?.chatMuted);
+  $('source-panel').hidden = sourceForm.hidden && $('catalog').hidden;
+  $('source-title-text').textContent = sourceForm.hidden ? 'Video ara ve öner' : 'Video ekle';
 
   const key = screenMode ? room.code + '/screen' : room.playback ? [room.code, room.playback.version].join('/') : room.code;
   if (key !== mediaKey) {
@@ -224,12 +417,14 @@ function enter(result, data) {
   const name = result.room.guests.find((guest) => guest.id === socket.id)?.name ?? data.name;
   membership = { code: result.room.code, name, resume: result.resume, password: result.room.locked ? data.password : '' };
   peerConfiguration = result.iceServers;
-  writeSession('nickname', membership.name);
+  writeName(membership.name);
   writeSession(resumeKey(membership.code), membership.resume);
   history.replaceState(null, '', '/oda/' + result.room.code);
   lobby.hidden = true;
   roomView.hidden = false;
+  document.body.classList.add('in-room');
   $('nav-join').hidden = true;
+  if (!alreadyInside) resetGuestTracking();
   renderRoom(result.room, true);
   notice.textContent = captureStopped ? 'Odaya döndün. Kamera, mikrofon veya ekran paylaşımını yeniden açabilirsin.' : '';
   captureStopped = false;
@@ -245,13 +440,19 @@ function showLobby() {
   mediaKey = null;
   advancing = false;
   captureStopped = false;
+  unread = 0;
+  resetGuestTracking();
   roomMedia.reset();
   roomTools.reset();
   updateCatalog(null, false, false);
   openMedia(null);
+  if ($('invite-dialog').open) $('invite-dialog').close();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   roomView.hidden = true;
   lobby.hidden = false;
+  document.body.classList.remove('in-room');
   $('nav-join').hidden = false;
+  updateTitle();
 }
 
 function setRoomConnection(message) {
@@ -268,40 +469,68 @@ function formatDuration(seconds) {
   return hours ? hours + ':' + String(minutes).padStart(2, '0') + ':' + remainder : minutes + ':' + remainder;
 }
 
+function paintRange(range) {
+  const max = Number(range.max) || 0;
+  const fill = max > 0 ? (Number(range.value) - Number(range.min)) / (max - Number(range.min)) * 100 : 0;
+  range.style.setProperty('--fill', Math.max(0, Math.min(100, fill)) + '%');
+}
+
+function setLabel(control, label, iconName, shortcut) {
+  if (control.getAttribute('aria-label') === label) return;
+  control.setAttribute('aria-label', label);
+  control.title = shortcut ? label + ' (' + shortcut + ')' : label;
+  window.ui.setIcon(control, iconName);
+}
+
+function showResume(visible) {
+  resumeOverlay.hidden = !visible;
+}
+
 function updateControls() {
   const active = Boolean(adapter && room?.playback);
-  $('player-controls').hidden = !active;
+  const fullscreen = $('fullscreen');
+  fullscreen.hidden = !(active || room?.screen);
+  $('volume-control').hidden = fullscreen.hidden || room?.screen === socket.id;
   toggle.hidden = !active || !canControl();
-  seek.hidden = toggle.hidden;
   resync.hidden = !active || canControl();
-  $('fullscreen').hidden = !(active || room?.screen);
-  $('volume-control').hidden = $('fullscreen').hidden || room?.screen === socket.id;
+  $('player-controls').hidden = !active && fullscreen.hidden;
   const finished = Boolean(room?.playback?.ended && room.mode !== 'screen');
   const upcoming = (room?.queue ?? [])[0];
   $('playback-finished').hidden = !finished;
   nextVideo.hidden = !finished || !host() || !upcoming;
   nextVideo.disabled = advancing || !socket.connected || restoring;
   if (finished) {
-    const description = upcoming ? 'Video bitti. Sıradaki ' + upcoming.title : 'Video bitti.';
+    const description = upcoming ? 'Video bitti. Sıradaki: ' + upcoming.title : 'Video bitti.';
     const state = $('playback-finished-status');
     if (state.textContent !== description) state.textContent = description;
   }
-  if (!active) return;
+  const time = $('playback-time');
+  if (!active) {
+    seek.hidden = true;
+    time.value = '';
+    $('live-pill').hidden = true;
+    return;
+  }
 
-  toggle.textContent = room.playback.playing ? 'Duraklat' : room.playback.ended ? 'Baştan oynat' : 'Oynat';
+  const { playing, ended } = room.playback;
+  setLabel(toggle, playing ? 'Duraklat' : ended ? 'Baştan oynat' : 'Oynat', playing ? 'pause' : ended ? 'replay' : 'play', 'Boşluk');
   toggle.disabled = !socket.connected || restoring;
   const duration = adapter.duration();
   const live = room.playback.live || duration === Infinity;
-  seek.disabled = toggle.disabled || room.playback.live || !Number.isFinite(duration) || duration <= 0;
-  const time = $('playback-time');
-  time.value = live ? 'Canlı' : Number.isFinite(duration) && duration > 0
+  $('live-pill').hidden = !live;
+  seek.hidden = toggle.hidden || live;
+  seek.disabled = toggle.disabled || live || !Number.isFinite(duration) || duration <= 0;
+  time.value = !live && Number.isFinite(duration) && duration > 0
     ? formatDuration(Math.min(step(), duration)) + ' / ' + formatDuration(duration) : '';
   if (!seek.disabled) {
     seek.max = duration;
     if (!editingSeek) seek.value = Math.min(step(), duration);
     seek.setAttribute('aria-valuetext', formatDuration(Number(seek.value)));
   }
+  paintRange(seek);
 }
+
+/* ---------- Media ---------- */
 
 function clearMedia() {
   mediaLoad += 1;
@@ -309,15 +538,21 @@ function clearMedia() {
   editingSeek = false;
   adapter?.destroy();
   adapter = null;
-  resume.hidden = true;
+  showResume(false);
   $('media-error').hidden = true;
   player.replaceChildren();
 }
 
-function messageInPlayer(message) {
+function messageInPlayer(message, iconName = 'play', loading = false) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'player-empty' + (loading ? ' loading' : '');
+  const circle = document.createElement('span');
+  circle.className = 'player-empty-icon';
+  circle.append(window.ui.icon(iconName));
   const text = document.createElement('p');
   text.textContent = message;
-  player.replaceChildren(text);
+  wrapper.append(circle, text);
+  player.replaceChildren(wrapper);
 }
 
 function mediaError(message, videoId) {
@@ -349,13 +584,14 @@ function loadYouTube() {
 async function openMedia(source) {
   clearMedia();
   if (!source) {
-    messageInPlayer(room && !host() ? 'Oda sahibinin video eklemesi bekleniyor.' : 'Başlamak için bir video bağlantısı ekle.');
+    if (room && canControl()) messageInPlayer('Başlamak için aşağıdan bir video bağlantısı ekle veya video ara.', 'plus');
+    else messageInPlayer(room ? 'Oda sahibinin video eklemesi bekleniyor.' : 'Başlamak için bir video bağlantısı ekle.', 'play');
     return;
   }
   const load = mediaLoad;
   notice.textContent = '';
   if (source.kind === 'youtube') {
-    messageInPlayer('YouTube oynatıcı yükleniyor…');
+    messageInPlayer('YouTube oynatıcı yükleniyor…', 'youtube', true);
     try {
       const YT = await loadYouTube();
       if (load !== mediaLoad) return;
@@ -376,26 +612,26 @@ async function openMedia(source) {
               ended: () => video.getPlayerState() === YT.PlayerState.ENDED,
               play: () => { if (video.getPlayerState() !== YT.PlayerState.PLAYING) video.playVideo(); },
               pause: () => video.pauseVideo(),
-              setVolume: (volume) => video.setVolume(volume * 100),
+              setVolume: (level) => video.setVolume(level * 100),
               destroy: () => video.destroy(),
             };
-            adapter.setVolume(Number($('volume').value));
+            adapter.setVolume(Number(volume.value));
             sync(true);
             updateControls();
           },
           onStateChange: ({ data }) => {
             if (load !== mediaLoad) return;
             if (data === YT.PlayerState.ENDED) reportEnd(load);
-            if (data === YT.PlayerState.PLAYING) resume.hidden = true;
+            if (data === YT.PlayerState.PLAYING) showResume(false);
           },
-          onAutoplayBlocked: () => { if (load === mediaLoad && room?.playback.playing) resume.hidden = false; },
+          onAutoplayBlocked: () => { if (load === mediaLoad && room?.playback.playing) showResume(true); },
           onError: () => { if (load === mediaLoad) mediaError('YouTube bu videoyu oda oynatıcısında açamadı.', source.url); },
         },
       });
       return;
     } catch (error) {
       if (load === mediaLoad) {
-        messageInPlayer('YouTube oynatıcısı açılmadı.');
+        messageInPlayer('YouTube oynatıcısı açılmadı.', 'alert');
         mediaError(error.message, source.url);
       }
       return;
@@ -405,7 +641,7 @@ async function openMedia(source) {
   const video = document.createElement('video');
   video.playsInline = true;
   video.preload = 'metadata';
-  video.volume = Number($('volume').value);
+  video.volume = Number(volume.value);
   const hls = source.kind === 'hls' && !video.canPlayType('application/vnd.apple.mpegurl') && window.Hls?.isSupported()
     ? new window.Hls() : null;
   adapter = {
@@ -416,19 +652,20 @@ async function openMedia(source) {
     play: () => {
       if (!video.paused && !video.ended) return;
       video.play().then(() => {
-        if (load === mediaLoad) resume.hidden = true;
+        if (load === mediaLoad) showResume(false);
       }).catch((error) => {
-        if (load === mediaLoad && room?.playback.playing && error.name === 'NotAllowedError') resume.hidden = false;
+        if (load === mediaLoad && room?.playback.playing && error.name === 'NotAllowedError') showResume(true);
       });
     },
     pause: () => video.pause(),
-    setVolume: (volume) => { video.volume = volume; },
+    setVolume: (level) => { video.volume = level; },
     destroy: () => { hls?.destroy(); video.removeAttribute('src'); video.load(); },
   };
   const failed = () => { if (load === mediaLoad) mediaError('Video açılamadı. Bağlantıyı kontrol et veya yeniden yükle.'); };
   video.addEventListener('error', failed);
   video.addEventListener('loadedmetadata', () => { if (load === mediaLoad) { sync(true); updateControls(); } });
   video.addEventListener('ended', () => reportEnd(load));
+  video.addEventListener('dblclick', () => $('fullscreen').click());
   player.append(video);
   if (hls) {
     hls.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) failed(); });
@@ -456,7 +693,7 @@ function sync(force = false) {
   if (room.playback.playing) adapter.play();
   else {
     adapter.pause();
-    resume.hidden = true;
+    showResume(false);
   }
 }
 
@@ -477,6 +714,17 @@ function reportEnd(load) {
   publish('ended', duration);
 }
 
+function seekBy(delta) {
+  if (!adapter || seek.hidden || seek.disabled || !canControl()) return false;
+  const duration = adapter.duration();
+  const position = Math.max(0, Math.min(duration, step() + delta));
+  adapter.seekTo(position);
+  publish('seek', position);
+  seek.value = position;
+  paintRange(seek);
+  return true;
+}
+
 toggle.addEventListener('click', () => {
   if (!adapter || !canControl()) return;
   const playing = !room.playback.playing;
@@ -493,6 +741,7 @@ toggle.addEventListener('click', () => {
 seek.addEventListener('input', () => {
   editingSeek = true;
   seek.setAttribute('aria-valuetext', formatDuration(Number(seek.value)));
+  paintRange(seek);
 });
 seek.addEventListener('change', () => {
   editingSeek = false;
@@ -517,19 +766,28 @@ nextVideo.addEventListener('click', async () => {
   updateControls();
 });
 resume.addEventListener('click', () => sync(true));
-resync.addEventListener('click', () => sync(true));
+resync.addEventListener('click', () => {
+  sync(true);
+  window.ui.toast('Odanın oynatma konumuna eşitlendi.', 'success', 2200);
+});
 $('retry-media').addEventListener('click', () => {
   if (room?.playback && room.mode !== 'screen') openMedia(room.playback);
 });
 setInterval(() => { sync(); updateControls(); }, 2500);
 setInterval(sampleClock, 20_000);
+setInterval(() => { if (adapter && room?.playback?.playing && !editingSeek) updateControls(); }, 500);
+
+/* ---------- Forms ---------- */
 
 useForm(createForm, 'create-room', (data) => data, enter);
 useForm(joinForm, 'join-room', (data) => {
   const invite = inviteData(data.invite);
   return { code: invite.code, name: data.name, password: data.password || invite.password };
 }, enter);
-useForm(sourceForm, 'source', (data) => data.url, () => sourceForm.reset());
+useForm(sourceForm, 'source', (data) => data.url, () => {
+  sourceForm.reset();
+  window.ui.toast('Video oynatıcıya yüklendi.', 'success', 2400);
+});
 
 useForm(chatForm, 'chat', (data) => data.message, () => {
   const field = chatForm.elements.message;
@@ -537,22 +795,57 @@ useForm(chatForm, 'chat', (data) => data.message, () => {
   field.focus();
 });
 
-$('invite').addEventListener('click', async () => {
+/* ---------- Invite ---------- */
+
+function inviteLink() {
   const invite = new URL('/oda/' + room.code, location.origin);
   if (room.locked && membership.password) invite.hash = new URLSearchParams({ parola: membership.password }).toString();
-  const missingPassword = room.locked && !membership.password;
+  return invite.href;
+}
+
+const inviteCopy = $('invite-copy');
+let copyReset;
+function markCopied(copied) {
+  clearTimeout(copyReset);
+  inviteCopy.querySelector('span').textContent = copied ? 'Kopyalandı' : 'Kopyala';
+  window.ui.setIcon(inviteCopy, copied ? 'check' : 'copy');
+  if (copied) copyReset = setTimeout(() => markCopied(false), 2200);
+}
+
+$('invite').addEventListener('click', () => {
+  if (!room) return;
+  const dialog = $('invite-dialog');
+  const field = $('invite-address');
+  field.value = inviteLink();
+  $('invite-code').textContent = room.code;
+  const passwordNote = $('invite-password-note');
+  passwordNote.hidden = !room.locked;
+  $('invite-password-text').textContent = membership.password
+    ? 'Bağlantı oda parolasını içeriyor. Yalnızca güvendiğin kişilerle paylaş.'
+    : 'Oda parolalı. Parolayı davet ettiğin kişiye ayrıca gönder.';
+  $('invite-share').hidden = typeof navigator.share !== 'function';
+  markCopied(false);
+  dialog.showModal();
+  inviteCopy.focus();
+});
+
+inviteCopy.addEventListener('click', async () => {
+  const field = $('invite-address');
   try {
-    await navigator.clipboard.writeText(invite.href);
-    notice.textContent = missingPassword ? 'Davet bağlantısı kopyalandı. Oda parolasını ayrıca paylaş.' : 'Davet bağlantısı kopyalandı.';
+    await navigator.clipboard.writeText(field.value);
+    markCopied(true);
   } catch {
-    const dialog = $('invite-dialog');
-    const field = $('invite-address');
-    field.value = invite.href;
-    $('invite-help').textContent = missingPassword ? 'Bağlantıyı kopyala ve oda parolasını davet ettiğin kişiye ayrıca gönder.' :
-      'Bağlantıyı seçip kopyalayabilir veya doğrudan paylaşabilirsin.';
-    dialog.showModal();
+    field.focus();
     field.select();
+    $('invite-help').textContent = 'Kopyalama izni verilmedi. Seçili bağlantıyı elle kopyalayabilirsin.';
   }
+});
+
+$('invite-share').addEventListener('click', async () => {
+  if (!room) return;
+  try {
+    await navigator.share({ title: room.title + ' — Aynı Kare', text: 'Aynı Kare’de birlikte izleyelim: ' + room.title, url: $('invite-address').value });
+  } catch { /* The user closed the share sheet. */ }
 });
 
 $('leave').addEventListener('click', async () => {
@@ -565,23 +858,46 @@ $('leave').addEventListener('click', async () => {
   history.replaceState(null, '', '/');
   showLobby();
   lobby.classList.remove('invite-entry');
+  selectTab('create');
   $('headline').focus({ preventScroll: true });
   window.scrollTo(0, 0);
 });
 
+/* ---------- Socket events ---------- */
+
 socket.on('room', (next) => { if (next.code === membership?.code) renderRoom(next); });
 socket.on('public-rooms', (rooms) => {
   const list = $('public-rooms');
-  if (!rooms.length) { renderList(list, [item('Şu anda açık oda yok.')]); return; }
-  renderList(list, rooms.map((entry) => {
-    const row = item('');
+  if (!rooms.length) {
+    const empty = document.createElement('li');
+    empty.className = 'room-empty';
+    const text = document.createElement('p');
+    text.append(window.ui.icon('globe'), 'Şu anda açık oda yok. İlk açık odayı sen başlat.');
+    const action = document.createElement('a');
+    action.className = 'btn btn-secondary btn-sm';
+    action.href = '#olustur';
+    action.dataset.access = 'public';
+    action.append(window.ui.icon('plus'), 'Açık oda oluştur');
+    empty.append(text, action);
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(...rooms.map((entry) => {
+    const row = document.createElement('li');
     const link = document.createElement('a');
+    link.className = 'room-card';
+    link.href = '/oda/' + entry.code;
+    const iconBox = document.createElement('span');
+    iconBox.className = 'room-card-icon';
+    iconBox.append(window.ui.icon(methodIcons[entry.mode] ?? 'play'));
+    const body = document.createElement('span');
+    body.className = 'room-card-body';
     const title = document.createElement('strong');
     const details = document.createElement('span');
-    link.href = '/oda/' + entry.code;
     title.textContent = entry.title;
-    details.textContent = methodNames[entry.mode] + ' · ' + entry.guests + '/12 kişi';
-    link.append(title, details);
+    details.textContent = (methodNames[entry.mode] ?? 'Oda') + ' · ' + entry.guests + '/12 kişi';
+    body.append(title, details);
+    link.append(iconBox, body, window.ui.icon('arrow-right', 'icon room-card-join'));
     row.append(link);
     return row;
   }));
@@ -666,6 +982,8 @@ socket.on('connect_error', () => {
   }
 });
 
+/* ---------- Room controls ---------- */
+
 modeBar.addEventListener('click', async (event) => {
   const next = event.target.closest('button')?.dataset.mode;
   if (!next || next === room.mode || !host()) return;
@@ -674,25 +992,44 @@ modeBar.addEventListener('click', async (event) => {
 });
 
 controlPolicy.addEventListener('click', async () => {
-  const result = await request('controls', !room.sharedControls);
+  const shared = !room.sharedControls;
+  const result = await request('controls', shared);
   if (result.error) notice.textContent = result.error;
+  else window.ui.toast(shared ? 'Kumanda artık odadaki herkeste.' : 'Kumanda yalnızca sende.', 'info', 2600);
 });
 
-$('volume').addEventListener('input', (event) => {
-  const volume = Number(event.target.value);
-  adapter?.setVolume(volume);
-  $('screen-video').volume = volume;
+function applyVolume(level) {
+  adapter?.setVolume(level);
+  $('screen-video').volume = level;
+  volume.value = level;
+  paintRange(volume);
+  const muted = level === 0;
+  setLabel($('mute'), muted ? 'Sesi aç' : 'Sesi kapat', muted ? 'volume-off' : 'volume', 'M');
+}
+volume.addEventListener('input', () => {
+  const level = Number(volume.value);
+  if (level > 0) lastVolume = level;
+  applyVolume(level);
 });
+$('mute').addEventListener('click', () => {
+  const level = Number(volume.value);
+  if (level > 0) lastVolume = level;
+  applyVolume(level > 0 ? 0 : lastVolume || 1);
+});
+paintRange(volume);
 
 $('fullscreen').addEventListener('click', async () => {
-  const stage = $('reaction-layer').parentElement;
-  const video = room.mode === 'screen' ? $('screen-video') : player.querySelector('video');
+  const video = room?.mode === 'screen' ? $('screen-video') : player.querySelector('video');
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else if (stage.requestFullscreen) await stage.requestFullscreen();
+    else if (playerShell.requestFullscreen) await playerShell.requestFullscreen();
     else if (video?.webkitEnterFullscreen) video.webkitEnterFullscreen();
     else notice.textContent = 'Bu tarayıcı oynatıcıyı tam ekrana geçiremiyor.';
   } catch { notice.textContent = 'Tam ekran açılamadı.'; }
+});
+document.addEventListener('fullscreenchange', () => {
+  const active = document.fullscreenElement === playerShell;
+  setLabel($('fullscreen'), active ? 'Tam ekrandan çık' : 'Tam ekran', active ? 'minimize' : 'maximize', 'F');
 });
 
 $('reactions').addEventListener('click', (event) => {
@@ -700,24 +1037,64 @@ $('reactions').addEventListener('click', (event) => {
   if (button && socket.connected) socket.emit('reaction', button.textContent);
 });
 
-socket.on('reaction', (emoji) => {
-  if (!membership) return;
+socket.on('reaction', (payload) => {
+  const { emoji, name } = typeof payload === 'string' ? { emoji: payload } : payload ?? {};
+  if (!membership || typeof emoji !== 'string') return;
+  const layer = $('reaction-layer');
+  const bubble = document.createElement('div');
+  bubble.className = 'reaction';
+  bubble.style.left = (6 + Math.random() * 80) + '%';
+  bubble.style.setProperty('--drift', Math.round(Math.random() * 80 - 40) + 'px');
   const icon = document.createElement('span');
+  icon.className = 'reaction-emoji';
   icon.textContent = emoji;
-  $('reaction-layer').append(icon);
-  $('reaction-notice').textContent = 'Tepki ' + emoji;
-  setTimeout(() => icon.remove(), 1450);
+  bubble.append(icon);
+  if (name) {
+    const label = document.createElement('span');
+    label.className = 'reaction-name';
+    label.textContent = name;
+    bubble.append(label);
+  }
+  layer.append(bubble);
+  while (layer.children.length > 24) layer.firstElementChild.remove();
+  $('reaction-notice').textContent = (name ? name + ' tepki gönderdi: ' : 'Tepki ') + emoji;
+  setTimeout(() => bubble.remove(), 2500);
 });
+
+document.addEventListener('keydown', (event) => {
+  if (!membership || roomView.hidden || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (document.querySelector('dialog[open]')) return;
+  const target = event.target;
+  if (target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+  const interactive = target.closest?.('button, a, summary, [role="tab"]');
+  const key = event.key.length === 1 ? event.key.toLocaleLowerCase('tr-TR') : event.key;
+  let handled = false;
+  if ((key === ' ' || key === 'k') && !(interactive && key === ' ')) {
+    if (!toggle.hidden && !toggle.disabled) { toggle.click(); handled = true; }
+  } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+    handled = seekBy(key === 'ArrowLeft' ? -10 : 10);
+  } else if (key === 'f') {
+    if (!$('fullscreen').hidden) { $('fullscreen').click(); handled = true; }
+  } else if (key === 'm') {
+    if (!$('volume-control').hidden) { $('mute').click(); handled = true; }
+  }
+  if (handled) event.preventDefault();
+});
+
+/* ---------- Lobby setup ---------- */
 
 function updateAccess() {
   const isPublic = createForm.elements.access.value === 'public';
   $('create-password').hidden = isPublic;
   createForm.elements.password.disabled = isPublic;
+  $('access-hint').textContent = isPublic
+    ? 'Oda, açık odalar listesinde görünür ve herkes katılabilir.'
+    : 'Yalnızca davet bağlantısı olanlar katılabilir.';
 }
-createForm.elements.access.addEventListener('change', updateAccess);
+createForm.addEventListener('change', (event) => { if (event.target.name === 'access') updateAccess(); });
 updateAccess();
 
-const nickname = readSession('nickname') ?? '';
+const nickname = readName();
 createForm.elements.name.value = nickname;
 joinForm.elements.name.value = nickname;
 const requestedMode = new URLSearchParams(location.search).get('mod');
@@ -727,13 +1104,21 @@ function applyInvite() {
   const invite = inviteData(location.href);
   lobby.classList.toggle('invite-entry', Boolean(invite.code));
   if (!invite.code) return;
+  selectTab('join');
   joinForm.elements.invite.value = invite.code;
   joinForm.elements.password.value = invite.password;
+  if (invite.password) joinForm.querySelector('[data-password-field]').hidden = false;
   showError(joinForm);
-  joinForm.scrollIntoView();
+  $('entry').scrollIntoView({ block: 'nearest' });
 }
-window.addEventListener('hashchange', applyInvite);
+window.addEventListener('hashchange', () => {
+  applyInvite();
+  if (location.hash === '#katil' || location.hash === '#olustur') openEntry(location.hash === '#katil' ? 'join' : 'create');
+});
 applyInvite();
+if (!inviteData(location.href).code && (location.hash === '#katil' || location.hash === '#olustur')) {
+  selectTab(location.hash === '#katil' ? 'join' : 'create', true);
+}
 if (socket.connected) { sampleClock(); restoreRoom(); }
 
 $('try-demo').addEventListener('click', async () => {
@@ -741,7 +1126,7 @@ $('try-demo').addEventListener('click', async () => {
   const button = $('try-demo');
   button.disabled = true;
   joining = true;
-  const data = { title: 'Birlikte izleme demosu', name: readSession('nickname') || 'Misafir', demo: true };
+  const data = { title: 'Birlikte izleme demosu', name: readName() || 'Misafir', demo: true };
   const result = await request('create-room', data);
   joining = false;
   button.disabled = false;

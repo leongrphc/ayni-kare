@@ -71,6 +71,15 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
     });
   }
 
+  function deviceButton(control, active, label, iconName) {
+    control.setAttribute('aria-pressed', String(Boolean(active)));
+    if (control.getAttribute('aria-label') !== label) {
+      control.setAttribute('aria-label', label);
+      control.title = label;
+    }
+    window.ui.setIcon(control, iconName);
+  }
+
   function setText(element, text) {
     if (element.textContent !== text) element.textContent = text;
   }
@@ -228,7 +237,9 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
     retryScreen.hidden = !peer?.stalled;
     share.hidden = Boolean(sharer && !self);
     share.disabled = choosingScreen || !socket.connected;
-    setText(share, self ? 'Paylaşımı durdur' : 'Ekranı paylaş');
+    setText(share.querySelector('span'), self ? 'Paylaşımı durdur' : 'Ekranı paylaş');
+    share.className = self ? 'btn btn-danger' : 'btn btn-primary';
+    window.ui.setIcon(share, self ? 'x' : 'screen');
   }
 
   for (const event of ['loadeddata', 'resize', 'playing', 'emptied']) screen.addEventListener(event, renderScreen);
@@ -255,10 +266,8 @@ window.createRoomMedia = function createRoomMedia(socket, request) {
     }
 
     renderScreen();
-    mic.textContent = own?.mic ? 'Mikrofonu kapat' : 'Mikrofonu aç';
-    camera.textContent = own?.camera ? 'Kamerayı kapat' : 'Kamerayı aç';
-    mic.setAttribute('aria-pressed', String(own?.mic ?? false));
-    camera.setAttribute('aria-pressed', String(own?.camera ?? false));
+    deviceButton(mic, own?.mic, own?.mic ? 'Mikrofonu kapat' : 'Mikrofonu aç', own?.mic ? 'mic' : 'mic-off');
+    deviceButton(camera, own?.camera, own?.camera ? 'Kamerayı kapat' : 'Kamerayı aç', own?.camera ? 'camera' : 'camera-off');
   }
 
   function update(next, servers) {

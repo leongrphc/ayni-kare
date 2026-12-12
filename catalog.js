@@ -38,7 +38,7 @@ async function getJSON(base, parameters) {
   url.search = new URLSearchParams(parameters).toString();
   const result = await fetch(url, {
     signal: AbortSignal.timeout(6000),
-    headers: { Accept: 'application/json', 'User-Agent': 'AyniKare/0.2' },
+    headers: { Accept: 'application/json', 'User-Agent': 'AyniKare/0.6' },
   });
   if (!result.ok) throw new Error('Katalog yanıtı ' + result.status);
   return result.json();

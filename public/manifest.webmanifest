@@ -1,16 +1,20 @@
 {
   "id": "/",
-  "name": "Aynı Kare",
+  "name": "Aynı Kare — Birlikte izle",
   "short_name": "Aynı Kare",
   "lang": "tr",
-  "description": "Arkadaşlarınla aynı odada video izle.",
+  "dir": "ltr",
+  "description": "Arkadaşlarınla aynı odada, aynı anda video izle.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#111027",
-  "theme_color": "#111027",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "categories": ["entertainment", "social"],
   "icons": [
     { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
   ]
 }
