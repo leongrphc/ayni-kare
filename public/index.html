@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111027">
+  <meta name="description" content="YouTube, ekran paylaşımı ve video bağlantılarıyla arkadaşlarınla birlikte izle.">
+  <title>Aynı Kare — Birlikte izleme odaları</title>
+  <link rel="icon" href="/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/socket.io/socket.io.js" defer></script>
+  <script src="/vendor/hls.js" defer></script>
+  <script src="/rtc.js" defer></script>
+  <script src="/catalog-ui.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top shell">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Aynı Kare</a>
+    <nav class="nav-links" aria-label="Ana gezinme">
+      <a class="small-link" href="/rehber">Rehber</a>
+      <a class="small-link" href="#katil" id="nav-join">Davetle katıl ↗</a>
+    </nav>
+  </header>
+  <main class="shell" id="lobby">
+    <p class="connection-line" id="lobby-connection" role="status" hidden></p>
+    <section class="hero" aria-labelledby="headline">
+      <div>
+        <h1 id="headline" tabindex="-1">Aynı videoda,<br><em>aynı anda.</em></h1>
+        <p>Oda aç, arkadaşını davet et. YouTube’u ve video bağlantılarını eşzamanlı oynat ya da ekranını sesli paylaş.</p>
+        <a class="button primary" href="#olustur">Oda aç <span aria-hidden="true">↘</span></a>
+        <button class="button text-button" type="button" id="try-demo">Örnek odayı dene</button>
+        <p class="error" id="demo-error" role="status"></p>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <div class="screen screen-back"></div>
+        <div class="screen screen-front">
+          <div class="projection"><div class="moon"></div><div class="hills hills-back"></div><div class="hills hills-front"></div><span class="play-glyph">▶</span></div>
+          <div class="timeline"><span></span></div>
+        </div>
+      </div>
+    </section>
+    <section class="methods" aria-labelledby="method-title">
+      <div class="section-head"><h2 id="method-title">Birlikte ne izleyelim?</h2><p>Odanın izleme yöntemini dilediğin zaman değiştir.</p></div>
+      <div class="method-grid">
+        <a class="method" href="/youtube-birlikte-izle" data-tone="pink"><span class="method-icon" aria-hidden="true">▶</span><h3>YouTube</h3><p>Videoyu bul veya bağlantıyı ekle. Oynatma, duraklatma ve sarma herkese yansır.</p></a>
+        <a class="method" href="/ekran-paylasimi" data-tone="mint"><span class="method-icon" aria-hidden="true">▣</span><h3>Ekran paylaşımı</h3><p>Sekmeni, pencereni veya ekranını odaya yayınla. Tarayıcın destekliyorsa sesini de paylaş.</p></a>
+        <a class="method" href="/video-linki-birlikte-izle" data-tone="lilac"><span class="method-icon" aria-hidden="true">↗</span><h3>Özel bağlantı</h3><p>MP4, WebM veya M3U8 bağlantısı ekle. Video her katılımcının tarayıcısında oynar.</p></a>
+        <a class="method" href="/film-dizi-birlikte-izle" data-tone="peach"><span class="method-icon" aria-hidden="true">◈</span><h3>Film ve dizi</h3><p>Katalogda film, dizi ve bölüm ara. İzlenebilir bir sonuç seç veya kendi kaynağını kullan.</p></a>
+      </div>
+    </section>
+    <section class="actions" aria-label="Oda işlemleri">
+      <form class="card" id="olustur">
+        <h2>Oda aç</h2>
+        <label>Oda adı<input name="title" required maxlength="60" placeholder="Film gecesi"></label>
+        <label>Görünen adın<input name="name" required maxlength="24" autocomplete="nickname" placeholder="Adın"></label>
+        <label>İzleme yöntemi<select name="mode"><option value="youtube">YouTube</option><option value="screen">Ekran paylaşımı</option><option value="link">Özel bağlantı</option><option value="film">Film ve dizi</option></select></label>
+        <label>Kimler katılabilir?<select name="access"><option value="invite">Davet bağlantısı olanlar</option><option value="public">Herkes · Açık odalarda göster</option></select></label>
+        <label id="create-password">Oda parolası <span class="field-tip">İsteğe bağlı</span><input name="password" type="password" maxlength="32" autocomplete="new-password"></label>
+        <button class="button primary" type="submit">Oda oluştur →</button>
+        <p class="error" aria-live="polite"></p>
+      </form>
+      <form class="card" id="katil">
+        <h2>Odaya katıl</h2>
+        <label>Davet bağlantısı veya oda kodu<input name="invite" required autocomplete="off" placeholder="Bağlantıyı yapıştır"></label>
+        <label>Görünen adın<input name="name" required maxlength="24" autocomplete="nickname" placeholder="Adın"></label>
+        <label>Oda parolası <span class="field-tip">Oda parolalıysa</span><input name="password" type="password" maxlength="32" autocomplete="off"></label>
+        <button class="button secondary" type="submit">Odaya gir →</button>
+        <p class="error" aria-live="polite"></p>
+      </form>
+    </section>
+    <section class="discovery" id="kesfet" aria-labelledby="discover-title">
+      <div class="section-head"><h2 id="discover-title">Açık odalar</h2><p>Oda listesinde görünen odalara davet bağlantısı olmadan katılabilirsin.</p></div>
+      <ul class="room-list" id="public-rooms" aria-live="polite"></ul>
+    </section>
+    <section class="help" aria-labelledby="help-title">
+      <div class="section-head"><h2 id="help-title">Odayı kullanmak</h2></div>
+      <details><summary>Arkadaşım odaya nasıl girer?</summary><p>Odanın içindeki Daveti kopyala düğmesini kullan. Arkadaşın bağlantıyı açıp görünen adını yazarak katılır.</p></details>
+      <details><summary>Odaya kaç kişi katılabilir?</summary><p>Bir odada en fazla 12 katılımcı olabilir. Kamera veya mikrofon aynı anda en fazla 8 katılımcıda açık olabilir.</p></details>
+      <details><summary>Telefondan ekran paylaşabilir miyim?</summary><p>Telefonla odaya katılıp bir ekran yayınını izleyebilirsin. Yayını başlatmak için ekran paylaşımını destekleyen bir masaüstü tarayıcı kullan.</p></details>
+      <details><summary>Bir video açılmıyorsa ne yapabilirim?</summary><p>Bağlantının doğrudan video dosyası veya desteklenen YouTube adresi olduğuna bak. Bir diğer seçenek, erişim hakkın olan sekmeyi ekran olarak paylaşmaktır.</p></details>
+      <a class="small-link" href="/rehber">Tüm rehberler ↗</a>
+    </section>
+  </main>
+  <main class="shell" id="room" hidden>
+    <div class="room-head">
+      <div><p class="room-label" id="room-role"></p><h1 id="room-title" tabindex="-1"></h1><p class="room-details" id="room-details"></p></div>
+      <div class="room-actions"><button class="button secondary" id="control-policy" aria-pressed="false" hidden>Kumanda oda sahibinde</button><button class="button secondary" id="invite">Daveti kopyala</button><button class="button text-button" id="leave">Odadan çık</button></div>
+    </div>
+    <p class="connection-line" id="room-connection" role="status" hidden></p>
+    <p class="notice" id="room-notice" aria-live="polite"></p>
+    <nav class="room-mobile-nav" aria-label="Oda bölümleri">
+      <a href="#stage">Oynatıcı</a><a href="#room-chat">Sohbet</a>
+    </nav>
+    <div class="room-grid">
+      <section aria-label="Ortak oynatıcı">
+        <div class="mode-bar" role="group" aria-label="İzleme yöntemi" id="room-modes">
+          <button type="button" data-mode="youtube">YouTube</button><button type="button" data-mode="screen">Ekran</button><button type="button" data-mode="link">Özel bağlantı</button><button type="button" data-mode="film">Film ve dizi</button>
+        </div>
+        <div class="stage" id="stage">
+          <div class="player" id="player"></div>
+          <div class="player" id="screen-player" hidden>
+            <video id="screen-video" playsinline autoplay hidden aria-label="Paylaşılan ekran"></video>
+            <p id="screen-status"></p>
+          </div>
+          <div id="reaction-layer" class="reaction-layer" aria-hidden="true"></div>
+        </div>
+        <div class="player-controls" id="player-controls" hidden>
+          <button type="button" class="button secondary" id="toggle" hidden>Oynat</button>
+          <input type="range" min="0" max="0" step="0.1" value="0" aria-label="Oynatma konumu" id="seek" hidden>
+          <output id="playback-time" aria-label="Oynatma süresi" aria-live="off"></output>
+          <button type="button" class="button secondary" id="resume" hidden>Videoyu başlat</button>
+          <button type="button" class="button secondary" id="resync" hidden>Eşitle</button>
+        </div>
+        <div class="media-error" id="media-error" hidden>
+          <p role="status" id="media-error-note"></p>
+          <button class="button secondary" type="button" id="retry-media">Yeniden yükle</button>
+          <a class="button secondary" id="external-media" target="_blank" rel="noopener noreferrer" hidden>YouTube’da aç ↗</a>
+        </div>
+        <div id="screen-tools" class="screen-tools" hidden>
+          <button class="button primary" type="button" id="share-screen">Ekranı paylaş</button>
+          <p>Ses için bir sekme seçip paylaşım penceresindeki ses seçeneğini aç.</p>
+        </div>
+        <div class="reaction-bar" role="group" aria-label="Tepki gönder" id="reactions">
+          <button type="button" aria-label="Kalp">❤️</button><button type="button" aria-label="Gülme">😂</button><button type="button" aria-label="Alkış">👏</button><button type="button" aria-label="Şaşırma">😮</button><button type="button" aria-label="Ateş">🔥</button>
+          <span class="sr-only" id="reaction-notice" aria-live="polite"></span>
+        </div>
+        <div class="display-tools"><button id="fullscreen" type="button" class="button secondary" hidden>Tam ekran</button><label id="volume-control" hidden>Ses düzeyi<input id="volume" type="range" min="0" max="1" value="1" step=".05"></label></div>
+        <section class="catalog" id="catalog" aria-label="Video arama" hidden>
+          <form id="catalog-form">
+            <label><span id="catalog-label">Video ara</span><input name="q" type="search" maxlength="100" required minlength="2"></label>
+            <label id="catalog-filter">Tür<select name="type"><option value="all">Tümü</option><option value="movie">Film</option><option value="series">Dizi</option></select></label>
+            <button class="button secondary" type="submit">Ara</button>
+          </form>
+          <p id="catalog-status" aria-live="polite"></p>
+          <div id="catalog-results"></div>
+        </section>
+        <form class="source-form" id="source-form">
+          <label>Video bağlantısı <span id="source-types">YouTube, MP4, WebM veya M3U8</span><input name="url" type="url" required maxlength="2048" placeholder="https://…"></label>
+          <button class="button primary" type="submit">Videoyu yükle</button>
+          <p class="error" aria-live="polite"></p>
+        </form>
+      </section>
+      <aside class="card sidebar" id="room-chat">
+        <div class="call-tools" aria-label="Kamera ve mikrofon">
+          <button id="av-mic" type="button" class="button secondary">Mikrofonu aç</button>
+          <button id="av-camera" type="button" class="button secondary">Kamerayı aç</button>
+          <button id="retry-audio" type="button" class="button secondary" hidden>Sesi etkinleştir</button>
+        </div>
+        <p id="av-status" class="error" aria-live="polite"></p>
+        <div class="call-tiles" id="call-tiles"></div>
+        <div class="side-title"><h2>Oda sohbeti</h2><span id="guest-count"></span></div>
+        <ul id="guests" aria-label="Katılımcılar"></ul>
+        <p class="chat-empty" id="chat-empty">Odaya ilk mesajı yaz.</p>
+        <ol id="messages" role="log" aria-label="Mesajlar" tabindex="0" aria-relevant="additions"></ol>
+        <button class="button secondary chat-jump" id="chat-jump" type="button" hidden>Yeni mesajlara git ↓</button>
+        <form class="chat-form" id="chat-form">
+          <input aria-label="Mesaj" name="message" placeholder="Bir mesaj yaz" maxlength="500" required>
+          <button class="button primary" type="submit">Gönder</button>
+          <p class="error" aria-live="polite"></p>
+        </form>
+      </aside>
+    </div>
+  </main>
+  <dialog id="invite-dialog" class="card invite-dialog" aria-labelledby="invite-title">
+    <form method="dialog">
+      <h2 id="invite-title">Oda daveti</h2>
+      <label>Davet bağlantısı<input id="invite-address" type="text" readonly></label>
+      <p id="invite-help">Bağlantıyı seçip kopyalayabilir veya doğrudan paylaşabilirsin.</p>
+      <button class="button secondary">Kapat</button>
+    </form>
+  </dialog>
+  <footer class="footer shell">
+    <a class="brand" href="/">Aynı Kare</a>
+    <nav class="nav-links" aria-label="Yardım ve ilkeler">
+      <a href="/rehber">Rehber</a><a href="/iletisim">İletişim</a><a href="/gizlilik">Gizlilik</a><a href="/kosullar">Kullanım koşulları</a><a href="/iade">İade</a>
+    </nav>
+  </footer>
+</body>
+</html>

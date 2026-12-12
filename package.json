@@ -1,0 +1,23 @@
+{
+  "name": "ayni-kare",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js",
+    "test": "node --test test/rooms.test.js",
+    "test:browser": "playwright test"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "hls.js": "^1.6.0",
+    "socket.io": "^4.8.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "socket.io-client": "^4.8.4"
+  }
+}
